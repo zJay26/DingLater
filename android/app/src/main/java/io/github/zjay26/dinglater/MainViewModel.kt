@@ -1,17 +1,15 @@
 package io.github.zjay26.dinglater
 
-import android.Manifest
 import android.app.Application
 import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.pm.PackageManager
-import android.os.Build
 import android.service.notification.NotificationListenerService
-import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import io.github.zjay26.dinglater.capture.CaptureFailurePolicy
 import io.github.zjay26.dinglater.capture.DingTalkNotificationListener
 import io.github.zjay26.dinglater.model.AppSettings
 import io.github.zjay26.dinglater.model.CaptureDiagnostics
@@ -19,15 +17,17 @@ import io.github.zjay26.dinglater.model.CaptureHealth
 import io.github.zjay26.dinglater.model.CaptureHealthState
 import io.github.zjay26.dinglater.model.InboxState
 import io.github.zjay26.dinglater.model.StoredMessage
-import io.github.zjay26.dinglater.security.LocalKeyUnavailableException
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.receiveAsFlow
+import kotlinx.coroutines.flow.retryWhen
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import java.time.Instant
@@ -59,8 +59,18 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val systemState = MutableStateFlow(SystemState())
     private val fatalError = MutableStateFlow<String?>(null)
     private val messageGeneration = MutableStateFlow(0)
-    private val messages = messageGeneration.flatMapLatest {
-        container.repository.observeAll().catch { throwable ->
+    private val messages = messageGeneration.flatMapLatest { generation ->
+        container.repository.observeAll().retryWhen { failure, attempt ->
+            if (failure is CancellationException || CaptureFailurePolicy.shouldStopCapture(failure)) return@retryWhen false
+            if (attempt == 0L) handleFailure(failure)
+            delay(5_000)
+            true
+        }.catch { throwable ->
+            if (CaptureFailurePolicy.shouldStopCapture(throwable)) {
+                container.withMessageLock {
+                    if (messageGeneration.value == generation) container.preferences.setCaptureKeyFaulted(true)
+                }
+            }
             handleFailure(throwable)
             emit(emptyList())
         }
@@ -86,12 +96,7 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     init {
         refreshSystemState()
-        viewModelScope.launch {
-            runCatching {
-                container.repository.runMaintenance()
-                container.reminders.reschedule(container.repository.listSnoozed())
-            }.onFailure(::handleFailure)
-        }
+        launchAction { container.refreshReminders() }
     }
 
     fun refreshSystemState() {
@@ -99,8 +104,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         val notificationManager = app.getSystemService(NotificationManager::class.java)
         val listener = ComponentName(app, DingTalkNotificationListener::class.java)
         val access = notificationManager.isNotificationListenerAccessGranted(listener)
-        val reminder = Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU ||
-            ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+        val channel = notificationManager.getNotificationChannel(DingLaterApplication.REMINDER_CHANNEL_ID)
+        val reminder = notificationManager.areNotificationsEnabled() && channel != null && channel.importance != NotificationManager.IMPORTANCE_NONE
         val dingTalk = try {
             app.packageManager.getApplicationInfo(DingTalkNotificationListener.DINGTALK_PACKAGE, 0)
             true
@@ -113,63 +118,61 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
 
     fun completeOnboarding() = launchAction { container.preferences.completeOnboarding(Instant.now()) }
 
-    fun setCapturePaused(paused: Boolean) = launchAction { container.preferences.setCapturePaused(paused) }
+    fun setCapturePaused(paused: Boolean) = launchMessageAction { container.preferences.setCapturePaused(paused) }
 
     fun setReminderPreview(enabled: Boolean) = launchAction { container.preferences.setReminderPreview(enabled) }
 
     fun setQuickSnooze(minutes: Int) = launchAction { container.preferences.setQuickSnoozeMinutes(minutes) }
 
     fun setRetentionDays(days: Int) = launchAction {
-        val normalized = days.coerceIn(1, 365)
-        container.preferences.setRetentionDays(normalized)
-        container.repository.applyRetention(normalized)
+        container.refreshReminders(days.coerceIn(1, 365))
     }
 
-    fun snooze(id: String, dueAt: Instant) = launchAction {
-        val message = container.repository.snooze(id, dueAt)
-        container.reminders.schedule(message.id, dueAt)
-    }
-
-    fun markHandled(id: String) = launchAction {
+    fun snooze(id: String, dueAt: Instant) = launchMessageAction {
+        container.repository.snooze(id, dueAt)
         container.reminders.cancel(id)
+        container.reminders.schedule(id, dueAt)
+    }
+
+    fun markHandled(id: String) = launchMessageAction {
         container.repository.markHandled(id)
+        container.reminders.cancel(id)
     }
 
-    fun restoreInbox(id: String) = launchAction {
-        container.reminders.cancel(id)
+    fun restoreInbox(id: String) = launchMessageAction {
         container.repository.restoreInbox(id)
-    }
-
-    fun delete(id: String) = launchAction {
         container.reminders.cancel(id)
+    }
+
+    fun delete(id: String) = launchMessageAction {
         container.repository.delete(id)
+        container.reminders.cancel(id)
     }
 
-    fun markAllHandled(state: InboxState) = launchAction {
-        if (state == InboxState.SNOOZED) {
-            container.repository.listSnoozed().forEach { container.reminders.cancel(it.id) }
-        }
+    fun markAllHandled(state: InboxState) = launchMessageAction {
+        val ids = container.repository.listIds(state)
         container.repository.markAllHandled(state)
+        ids.forEach(container.reminders::cancel)
     }
 
-    fun deleteHandled() = launchAction { container.repository.deleteHandled() }
-
-    fun deleteAllInState(state: InboxState) = launchAction {
-        if (state == InboxState.SNOOZED) {
-            container.repository.listSnoozed().forEach { container.reminders.cancel(it.id) }
-        }
+    fun deleteAllInState(state: InboxState) = launchMessageAction {
+        val ids = container.repository.listIds(state)
         container.repository.deleteByState(state)
+        ids.forEach(container.reminders::cancel)
     }
 
-    fun deleteAll() = launchAction {
-        container.repository.listSnoozed().forEach { container.reminders.cancel(it.id) }
+    fun deleteAll() = launchMessageAction { deleteMessagesAndReminders() }
+
+    private suspend fun deleteMessagesAndReminders() {
+        val ids = container.repository.listIds()
         container.repository.deleteAll()
+        ids.forEach(container.reminders::cancel)
     }
 
     fun clearDiagnostics() = launchAction { container.preferences.clearDiagnostics() }
 
-    fun resetLocalData() = launchAction {
-        container.repository.deleteAll()
+    fun resetLocalData() = launchMessageAction {
+        deleteMessagesAndReminders()
         container.secretBox.reset()
         container.fingerprints.reset()
         container.preferences.resetAll()
@@ -178,6 +181,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         eventsChannel.trySend("本地数据和密钥已重置")
     }
 
+    private fun launchMessageAction(action: suspend () -> Unit) = launchAction { container.withMessageLock(action) }
+
     private fun launchAction(action: suspend () -> Unit) {
         viewModelScope.launch {
             runCatching { action() }.onFailure(::handleFailure)
@@ -185,7 +190,8 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleFailure(throwable: Throwable) {
-        if (throwable is LocalKeyUnavailableException || throwable.cause is LocalKeyUnavailableException) {
+        if (throwable is CancellationException) throw throwable
+        if (CaptureFailurePolicy.shouldStopCapture(throwable)) {
             fatalError.value = "本地加密密钥不可用。请删除本地数据后重新开始。"
         } else {
             eventsChannel.trySend(throwable.message ?: "操作未完成")

@@ -2,8 +2,8 @@
 param(
     [ValidateSet('Release', 'Debug')]
     [string]$Configuration = 'Release',
-    [ValidatePattern('^\d+\.\d+\.\d+(\.\d+)?$')]
-    [string]$Version = '2.7.2',
+    [ValidatePattern('^\d+\.\d+\.\d+$')]
+    [string]$Version = ([xml](Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\Directory.Build.props') -Raw)).Project.PropertyGroup.Version,
     [string]$DotnetPath = ''
 )
 
@@ -63,13 +63,14 @@ try {
     foreach ($relativePath in @('DingLater.pri', 'App.xbf', 'Views\MainWindow.xbf', 'Views\ShellPage.xbf', 'Views\InboxPage.xbf', 'Views\TrayHoverWindow.xbf', 'Views\SettingsPage.xbf', 'Views\OnboardingPage.xbf', 'Styles\Typography.Small.xbf', 'Styles\Typography.Standard.xbf', 'Styles\Typography.Large.xbf', 'Styles\Typography.ExtraLarge.xbf')) {
         if (-not (Test-Path -LiteralPath (Join-Path $publishRoot $relativePath) -PathType Leaf)) { throw "Published WinUI resource is missing: $relativePath" }
     }
-    Copy-Item -LiteralPath (Join-Path $repoRoot 'README.md') -Destination $publishRoot
+    $readme = [IO.File]::ReadAllText((Join-Path $repoRoot 'README.md'))
+    [IO.File]::WriteAllText((Join-Path $publishRoot 'README.md'), $readme.Replace('src/DingLater.App/Assets/', 'Assets/'))
     & (Join-Path $PSScriptRoot 'Copy-ThirdPartyNotices.ps1') -PublishRoot $publishRoot `
         -AssetsPath (Join-Path $repoRoot 'src\DingLater.App\obj\project.assets.json') -PackagesRoot $env:NUGET_PACKAGES
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'Verify-Portable.ps1') -Destination $publishRoot
     $docsRoot = Join-Path $publishRoot 'docs'
     New-Item -ItemType Directory -Path $docsRoot -Force | Out-Null
-    foreach ($document in @('PRIVACY.md', 'COMPATIBILITY.md', 'TESTING.md', 'DISTRIBUTION.md')) {
+    foreach ($document in @('PRIVACY.md', 'COMPATIBILITY.md', 'TESTING.md', 'DISTRIBUTION.md', 'ANDROID.md', 'ANDROID_TESTING.md')) {
         Copy-Item -LiteralPath (Join-Path $repoRoot "docs\$document") -Destination $docsRoot
     }
     $releaseNotes = Join-Path $repoRoot "docs\releases\v$Version.md"
@@ -107,8 +108,16 @@ try {
     "$hash *$zipName" | Set-Content -LiteralPath (Join-Path $publishRoot 'SHA256SUMS.txt') -Encoding ascii
 
     # Keep the last working build until the new ZIP passes extraction and launch checks.
+    if (-not (Test-Path -LiteralPath $publishRoot -PathType Container)) { throw "Validated publish directory is missing." }
     if (Test-Path -LiteralPath $outputRoot) { Move-Item -LiteralPath $outputRoot -Destination $backupRoot }
-    try { Move-Item -LiteralPath $publishRoot -Destination $outputRoot }
+    try {
+        if (Test-Path -LiteralPath $backupRoot) {
+            Get-ChildItem -LiteralPath $backupRoot -File |
+                Where-Object { $_.Name -match '^DingLater-android-.+\.apk(\.sha256)?$' } |
+                Copy-Item -Destination $publishRoot
+        }
+        Move-Item -LiteralPath $publishRoot -Destination $outputRoot
+    }
     catch {
         if (Test-Path -LiteralPath $backupRoot) { Move-Item -LiteralPath $backupRoot -Destination $outputRoot }
         throw

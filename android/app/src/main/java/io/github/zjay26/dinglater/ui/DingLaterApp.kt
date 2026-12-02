@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
@@ -31,7 +32,6 @@ import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
-import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
@@ -50,6 +50,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -64,11 +65,13 @@ import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import io.github.zjay26.dinglater.BuildConfig
 import io.github.zjay26.dinglater.MainUiState
 import io.github.zjay26.dinglater.MainViewModel
 import io.github.zjay26.dinglater.model.CaptureHealthState
 import io.github.zjay26.dinglater.model.InboxState
 import io.github.zjay26.dinglater.model.StoredMessage
+import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
@@ -88,21 +91,32 @@ private val FullDateTimeFormat = DateTimeFormatter.ofPattern("yyyy年M月d日 HH
 fun DingLaterApp(
     viewModel: MainViewModel,
     requestedMessageId: String?,
+    consumeMessageRequest: () -> Unit,
     openNotificationAccess: () -> Unit,
-    requestReminderPermission: () -> Unit
+    requestReminderPermission: () -> Unit,
+    openReminderSettings: () -> Unit
 ) {
     val uiState by viewModel.uiState.collectAsStateWithLifecycle()
     val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
     var section by rememberSaveable { mutableStateOf(AppSection.INBOX) }
     var selectedConversation by rememberSaveable { mutableStateOf<String?>(null) }
+    var scrollToMessage by rememberSaveable { mutableStateOf<String?>(null) }
 
     LaunchedEffect(Unit) {
         viewModel.events.collect { snackbar.showSnackbar(it) }
     }
-    LaunchedEffect(requestedMessageId, uiState.messages) {
-        val requested = uiState.messages.firstOrNull { it.id == requestedMessageId } ?: return@LaunchedEffect
-        section = AppSection.entries.first { it.state == requested.state }
-        selectedConversation = requested.captured.conversation
+    LaunchedEffect(requestedMessageId, uiState.messages, uiState.settings.onboardingCompleted) {
+        if (requestedMessageId == null || !uiState.settings.onboardingCompleted) return@LaunchedEffect
+        val requested = uiState.messages.firstOrNull { it.id == requestedMessageId }
+        consumeMessageRequest()
+        if (requested != null) {
+            section = AppSection.entries.first { it.state == requested.state }
+            selectedConversation = requested.captured.conversation
+            scrollToMessage = requested.id
+        } else {
+            scope.launch { snackbar.showSnackbar("这条消息已删除或已到期") }
+        }
     }
 
     if (!uiState.settings.onboardingCompleted) {
@@ -117,11 +131,11 @@ fun DingLaterApp(
         return
     }
 
-    uiState.fatalError?.let { error ->
+    if (uiState.fatalError != null || uiState.settings.captureFaulted) {
         AlertDialog(
             onDismissRequest = {},
             title = { Text("无法读取本地消息") },
-            text = { Text(error) },
+            text = { Text(uiState.fatalError ?: "本地加密密钥不可用。重置会删除本地消息和密钥。") },
             confirmButton = { Button(onClick = viewModel::resetLocalData) { Text("删除并重新开始") } }
         )
     }
@@ -156,7 +170,7 @@ fun DingLaterApp(
                 section == AppSection.SETTINGS -> SettingsScreen(
                     uiState = uiState,
                     openNotificationAccess = openNotificationAccess,
-                    requestReminderPermission = requestReminderPermission,
+                    requestReminderPermission = openReminderSettings,
                     setCapturePaused = viewModel::setCapturePaused,
                     setReminderPreview = viewModel::setReminderPreview,
                     setRetentionDays = viewModel::setRetentionDays,
@@ -170,6 +184,8 @@ fun DingLaterApp(
                         it.state == section.state && it.captured.conversation == selectedConversation
                     },
                     quickSnoozeMinutes = uiState.settings.quickSnoozeMinutes,
+                    scrollToMessage = scrollToMessage,
+                    onScrollComplete = { scrollToMessage = null },
                     onBack = { selectedConversation = null },
                     onSnooze = viewModel::snooze,
                     onHandled = viewModel::markHandled,
@@ -358,6 +374,8 @@ private fun ConversationScreen(
     conversation: String,
     messages: List<StoredMessage>,
     quickSnoozeMinutes: Int,
+    scrollToMessage: String?,
+    onScrollComplete: () -> Unit,
     onBack: () -> Unit,
     onSnooze: (String, Instant) -> Unit,
     onHandled: (String) -> Unit,
@@ -365,13 +383,22 @@ private fun ConversationScreen(
     onDelete: (String) -> Unit
 ) {
     BackHandler(onBack = onBack)
+    val ordered = remember(messages) { messages.sortedByDescending(::messageTime) }
+    val listState = rememberLazyListState()
+    LaunchedEffect(scrollToMessage) {
+        if (scrollToMessage != null) {
+            val index = ordered.indexOfFirst { it.id == scrollToMessage }
+            if (index >= 0) listState.scrollToItem(index)
+            onScrollComplete()
+        }
+    }
     Column(Modifier.fillMaxHeight().widthIn(max = 760.dp).padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 16.dp), verticalAlignment = Alignment.CenterVertically) {
             TextButton(onClick = onBack) { Text("返回") }
             Text(conversation, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
         }
-        LazyColumn(contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            items(messages.sortedByDescending { messageTime(it) }, key = { it.id }) { message ->
+        LazyColumn(state = listState, contentPadding = PaddingValues(bottom = 24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            items(ordered, key = { it.id }) { message ->
                 MessageCard(message, quickSnoozeMinutes, onSnooze, onHandled, onRestore, onDelete)
             }
         }
@@ -443,7 +470,7 @@ private fun SnoozeDialog(quickMinutes: Int, expiresAt: Instant, dismiss: () -> U
                     set(year, month, day, hour, minute, 0)
                     set(Calendar.MILLISECOND, 0)
                 }.toInstant()
-                if (selected.isAfter(now) && !selected.isAfter(expiresAt)) select(selected)
+                select(selected)
             }, calendar.get(Calendar.HOUR_OF_DAY), calendar.get(Calendar.MINUTE), true).show()
         }, calendar.get(Calendar.YEAR), calendar.get(Calendar.MONTH), calendar.get(Calendar.DAY_OF_MONTH)).show()
     }
@@ -452,8 +479,8 @@ private fun SnoozeDialog(quickMinutes: Int, expiresAt: Instant, dismiss: () -> U
         title = { Text("稍后提醒") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                FilledTonalButton(onClick = { select(now.plusSeconds(quickMinutes * 60L)) }, modifier = Modifier.fillMaxWidth()) { Text("$quickMinutes 分钟后") }
-                FilledTonalButton(onClick = { select(now.plusSeconds(60 * 60L)) }, modifier = Modifier.fillMaxWidth()) { Text("1 小时后") }
+                FilledTonalButton(onClick = { select(Instant.now().plusSeconds(quickMinutes * 60L)) }, enabled = now.plusSeconds(quickMinutes * 60L) < expiresAt, modifier = Modifier.fillMaxWidth()) { Text("$quickMinutes 分钟后") }
+                FilledTonalButton(onClick = { select(Instant.now().plusSeconds(3600)) }, enabled = now.plusSeconds(3600) < expiresAt, modifier = Modifier.fillMaxWidth()) { Text("1 小时后") }
                 OutlinedButton(onClick = ::pickCustom, modifier = Modifier.fillMaxWidth()) { Text("选择日期和时间") }
             }
         },
@@ -490,6 +517,7 @@ private fun SettingsScreen(
                 StatusLine("通知服务已连接", uiState.health.listenerConnected)
                 OutlinedButton(onClick = openNotificationAccess) { Text("管理通知使用权") }
                 SettingSwitch("暂停捕获", uiState.settings.capturePaused, setCapturePaused)
+                Text("恢复后从新的通知开始记录。带有消息时间的暂停期间记录会被跳过。", style = MaterialTheme.typography.bodySmall)
             }
         }
         item {
@@ -527,7 +555,7 @@ private fun SettingsScreen(
         }
         item {
             Text(
-                "DingLater Android 0.1.0 · 独立通知版\n不读取钉钉私有文件，不打开钉钉，不连接网络。",
+                "DingLater Android ${BuildConfig.VERSION_NAME} · 独立通知版\n不读取钉钉私有文件，不打开钉钉，不连接网络。",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant
             )

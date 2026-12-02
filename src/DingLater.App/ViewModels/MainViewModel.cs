@@ -1,4 +1,5 @@
 using System.Collections.ObjectModel;
+using System.Security.Cryptography;
 using DingLater.App.Services;
 using DingLater.Core.Models;
 using DingLater.Core.Services;
@@ -80,6 +81,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
     public event EventHandler<UiFontScale>? FontScaleChanged;
 
     public AppSettings Settings => _inbox.Settings;
+    internal string? LastRefreshError { get; private set; }
 
     public string AlwaysOnTopStatus => _alwaysOnTopStatus;
     public bool AlwaysOnTopHasError => _alwaysOnTopHasError;
@@ -249,6 +251,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 var messages = (await _inbox.ListAsync().ConfigureAwait(false)).ToList();
                 _dispatch(() =>
                 {
+                    LastRefreshError = null;
                     _allMessages = messages;
                     RebuildThreads();
                     ApplyFilter();
@@ -263,7 +266,10 @@ public sealed class MainViewModel : ObservableObject, IDisposable
                 _dispatch(() =>
                 {
                     IsBusy = false;
-                    ErrorOccurred?.Invoke(this, $"刷新失败：{exception.Message}");
+                    LastRefreshError = exception is CryptographicException
+                        ? "本地收件箱中有消息无法解密。请检查数据备份。如需重新开始，可在设置中删除全部本地消息。"
+                        : $"刷新失败：{exception.Message}";
+                    ErrorOccurred?.Invoke(this, LastRefreshError);
                 });
             }
         }
@@ -517,25 +523,33 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
 
         var previous = StartWithWindows;
-        var actual = await _startup.SetEnabledAsync(enabled).ConfigureAwait(false);
-        if (actual != enabled)
+        try
         {
-            _dispatch(() => ErrorOccurred?.Invoke(this, "Windows 未能更改登录启动项。"));
+            var actual = await _startup.SetEnabledAsync(enabled).ConfigureAwait(false);
+            var saved = await SaveSettingAsync(settings => settings with
+            {
+                StartWithWindows = actual,
+                StartupChoiceMade = true
+            }).ConfigureAwait(false);
+            if (!saved)
+            {
+                await _startup.SetEnabledAsync(previous).ConfigureAwait(false);
+            }
+
+            _dispatch(() => StartWithWindows = saved ? actual : previous);
+            return saved;
+        }
+        catch (Exception exception)
+        {
+            var state = await _startup.GetStateAsync().ConfigureAwait(false);
+            _dispatch(() =>
+            {
+                StartupAvailable = state.Available;
+                StartWithWindows = state.Enabled;
+                ErrorOccurred?.Invoke(this, $"Windows 未能更改登录启动项：{exception.Message}");
+            });
             return false;
         }
-
-        var saved = await SaveSettingAsync(settings => settings with
-        {
-            StartWithWindows = actual,
-            StartupChoiceMade = true
-        }).ConfigureAwait(false);
-        if (!saved)
-        {
-            await _startup.SetEnabledAsync(previous).ConfigureAwait(false);
-        }
-
-        _dispatch(() => StartWithWindows = saved ? actual : previous);
-        return saved;
     }
 
     public async Task DeleteAllAsync()

@@ -60,6 +60,22 @@ public sealed class MainViewModelTests
     }
 
     [TestMethod]
+    public async Task Refresh_PreservesTheInitialReadErrorUntilTheInboxRecovers()
+    {
+        var store = new MutableStore
+        {
+            BeforeList = () => Task.FromException(new System.Security.Cryptography.CryptographicException())
+        };
+        await using var inbox = new InboxService(store, new FakeReminders(), []);
+        using var viewModel = new MainViewModel(inbox, new StartupService());
+        await viewModel.RefreshAsync();
+        StringAssert.Contains(viewModel.LastRefreshError, "本地收件箱中有消息无法解密");
+        store.BeforeList = null;
+        await viewModel.RefreshAsync();
+        Assert.IsNull(viewModel.LastRefreshError);
+    }
+
+    [TestMethod]
     public async Task Dispose_DuringRefreshSuppressesLateUiUpdates()
     {
         var store = new MutableStore();
@@ -351,6 +367,7 @@ public sealed class MainViewModelTests
             Task.CompletedTask;
 
         public Task CancelAsync(Guid messageId, CancellationToken cancellationToken = default) => Task.CompletedTask;
+        public Task CancelAllAsync(CancellationToken cancellationToken = default) => Task.CompletedTask;
     }
 
     private sealed class MutableStore : IMessageStore
@@ -378,6 +395,9 @@ public sealed class MainViewModelTests
 
         public Task<StoredMessage?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
             Task.FromResult(Messages.FirstOrDefault(message => message.Id == id));
+
+        public Task<IReadOnlyList<StoredMessage>> ListSnoozedAsync(CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<StoredMessage>>(Messages.Where(message => message.State == InboxState.Snoozed).ToList());
 
         public Task UpdateStateAsync(Guid id, InboxState state, DateTimeOffset? snoozedUntil, DateTimeOffset updatedAt, CancellationToken cancellationToken = default)
         {
@@ -411,9 +431,6 @@ public sealed class MainViewModelTests
 
         public Task<int> CountExpiringWhenRetentionChangesAsync(int retentionDays, DateTimeOffset now, CancellationToken cancellationToken = default) =>
             Task.FromResult(0);
-
-        public Task<IReadOnlyList<Guid>> ApplyRetentionAsync(int retentionDays, DateTimeOffset now, CancellationToken cancellationToken = default) =>
-            Task.FromResult<IReadOnlyList<Guid>>([]);
 
         public Task<AppSettings> GetSettingsAsync(CancellationToken cancellationToken = default) => Task.FromResult(Settings);
 

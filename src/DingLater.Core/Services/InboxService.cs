@@ -12,9 +12,10 @@ public sealed class InboxService : IAsyncDisposable
     private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _captureGate = new(1, 1);
     private readonly SemaphoreSlim _lifecycleGate = new(1, 1);
-    private readonly SemaphoreSlim _settingsGate = new(1, 1);
+    private readonly SemaphoreSlim _stateGate = new(1, 1);
     private AppSettings _settings = new();
     private bool _started;
+    private volatile bool _disposed;
 
     public InboxService(
         IMessageStore store,
@@ -46,6 +47,7 @@ public sealed class InboxService : IAsyncDisposable
         await _lifecycleGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             if (_started || _settings.CapturePaused)
             {
                 return;
@@ -145,34 +147,58 @@ public sealed class InboxService : IAsyncDisposable
     public Task<StoredMessage?> GetAsync(Guid id, CancellationToken cancellationToken = default) =>
         _store.GetAsync(id, cancellationToken);
 
+    private async Task<StateLease> LockStateAsync(CancellationToken cancellationToken)
+    {
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        if (_disposed)
+        {
+            _stateGate.Release();
+            throw new ObjectDisposedException(nameof(InboxService));
+        }
+
+        return new StateLease(_stateGate);
+    }
+
+    private readonly struct StateLease(SemaphoreSlim gate) : IDisposable
+    {
+        public void Dispose() => gate.Release();
+    }
+
     public async Task SnoozeAsync(Guid id, DateTimeOffset dueAt, CancellationToken cancellationToken = default)
     {
-        var message = await RequireMessageAsync(id, cancellationToken).ConfigureAwait(false);
-        var now = _timeProvider.GetLocalNow();
-        if (dueAt <= now)
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
         {
-            throw new ArgumentOutOfRangeException(nameof(dueAt), "稍后时间必须晚于当前时间。");
+            var message = await RequireMessageAsync(id, cancellationToken).ConfigureAwait(false);
+            var now = _timeProvider.GetLocalNow();
+            if (dueAt <= now)
+            {
+                throw new ArgumentOutOfRangeException(nameof(dueAt), "稍后时间必须晚于当前时间。");
+            }
+
+            if (dueAt >= message.ExpiresAt)
+            {
+                throw new ArgumentOutOfRangeException(nameof(dueAt), "稍后时间必须早于消息到期时间。");
+            }
+
+            await _store.UpdateStateAsync(id, InboxState.Snoozed, dueAt, now, cancellationToken).ConfigureAwait(false);
+            await _reminders.ScheduleAsync(
+                message with { State = InboxState.Snoozed, SnoozedUntil = dueAt, UpdatedAt = now },
+                dueAt,
+                _settings.ShowReminderPreview,
+                CancellationToken.None).ConfigureAwait(false);
         }
 
-        if (dueAt >= message.ExpiresAt)
-        {
-            throw new ArgumentOutOfRangeException(nameof(dueAt), "稍后时间不能超过消息到期时间。");
-        }
-
-        await _store.UpdateStateAsync(id, InboxState.Snoozed, dueAt, now, cancellationToken).ConfigureAwait(false);
-        await _reminders.ScheduleAsync(
-            message with { State = InboxState.Snoozed, SnoozedUntil = dueAt, UpdatedAt = now },
-            dueAt,
-            _settings.ShowReminderPreview,
-            cancellationToken).ConfigureAwait(false);
         InboxChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task MarkHandledAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await RequireMessageAsync(id, cancellationToken).ConfigureAwait(false);
-        await _store.UpdateStateAsync(id, InboxState.Handled, null, _timeProvider.GetLocalNow(), cancellationToken).ConfigureAwait(false);
-        await _reminders.CancelAsync(id, cancellationToken).ConfigureAwait(false);
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await _store.UpdateStateAsync(id, InboxState.Handled, null, _timeProvider.GetLocalNow(), cancellationToken).ConfigureAwait(false);
+            await _reminders.CancelAsync(id, CancellationToken.None).ConfigureAwait(false);
+        }
+
         InboxChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -185,25 +211,17 @@ public sealed class InboxService : IAsyncDisposable
             throw new ArgumentOutOfRangeException(nameof(currentState), "只能批量处理待处理或稍后提醒消息。");
         }
 
-        IReadOnlyList<Guid> snoozedIds = [];
-        if (currentState == InboxState.Snoozed)
+        int updated;
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
         {
-            snoozedIds = (await _store.ListAsync(cancellationToken).ConfigureAwait(false))
-                .Where(message => message.State == InboxState.Snoozed)
-                .Select(message => message.Id)
-                .ToList();
-        }
-
-        var updated = await _store.UpdateStateByStateAsync(
-            currentState,
-            InboxState.Handled,
-            _timeProvider.GetLocalNow(),
-            cancellationToken).ConfigureAwait(false);
-        if (currentState == InboxState.Snoozed)
-        {
-            foreach (var id in snoozedIds)
+            updated = await _store.UpdateStateByStateAsync(
+                currentState,
+                InboxState.Handled,
+                _timeProvider.GetLocalNow(),
+                cancellationToken).ConfigureAwait(false);
+            if (currentState == InboxState.Snoozed)
             {
-                await _reminders.CancelAsync(id, cancellationToken).ConfigureAwait(false);
+                await _reminders.CancelAllAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
 
@@ -217,21 +235,27 @@ public sealed class InboxService : IAsyncDisposable
 
     public async Task RestoreInboxAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await RequireMessageAsync(id, cancellationToken).ConfigureAwait(false);
-        await _store.UpdateStateAsync(id, InboxState.Inbox, null, _timeProvider.GetLocalNow(), cancellationToken).ConfigureAwait(false);
-        await _reminders.CancelAsync(id, cancellationToken).ConfigureAwait(false);
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
+        {
+            await _store.UpdateStateAsync(id, InboxState.Inbox, null, _timeProvider.GetLocalNow(), cancellationToken).ConfigureAwait(false);
+            await _reminders.CancelAsync(id, CancellationToken.None).ConfigureAwait(false);
+        }
+
         InboxChanged?.Invoke(this, EventArgs.Empty);
     }
 
     public async Task DeleteAsync(Guid id, CancellationToken cancellationToken = default)
     {
-        await RequireMessageAsync(id, cancellationToken).ConfigureAwait(false);
-        if (!await _store.DeleteAsync(id, cancellationToken).ConfigureAwait(false))
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
         {
-            throw new InvalidOperationException("消息已不存在。");
+            if (!await _store.DeleteAsync(id, cancellationToken).ConfigureAwait(false))
+            {
+                throw new KeyNotFoundException($"Message {id:D} does not exist.");
+            }
+
+            await _reminders.CancelAsync(id, CancellationToken.None).ConfigureAwait(false);
         }
 
-        await _reminders.CancelAsync(id, cancellationToken).ConfigureAwait(false);
         InboxChanged?.Invoke(this, EventArgs.Empty);
     }
 
@@ -251,12 +275,12 @@ public sealed class InboxService : IAsyncDisposable
 
     public async Task SaveSettingsAsync(AppSettings settings, bool applyRetention, CancellationToken cancellationToken = default)
     {
-        await _settingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        bool retentionChanged;
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
         {
             settings = settings.Normalize();
             var previewChanged = settings.ShowReminderPreview != _settings.ShowReminderPreview;
-            var retentionChanged = applyRetention && settings.RetentionDays != _settings.RetentionDays;
+            retentionChanged = applyRetention && settings.RetentionDays != _settings.RetentionDays;
             IReadOnlyList<Guid> cancelled = [];
             // Capture must see the same retention setting as the committed database.
             await _captureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -287,22 +311,22 @@ public sealed class InboxService : IAsyncDisposable
 
             if (previewChanged || retentionChanged)
             {
-                await RestoreReminderScheduleAsync(CancellationToken.None).ConfigureAwait(false);
+                await RestoreReminderScheduleCoreAsync(CancellationToken.None).ConfigureAwait(false);
             }
         }
-        finally
-        {
-            _settingsGate.Release();
-        }
 
-        InboxChanged?.Invoke(this, EventArgs.Empty);
+        if (retentionChanged)
+        {
+            InboxChanged?.Invoke(this, EventArgs.Empty);
+        }
     }
 
     public async Task SetCapturePausedAsync(bool paused, CancellationToken cancellationToken = default)
     {
-        await _settingsGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        await _stateGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
+            ObjectDisposedException.ThrowIf(_disposed, this);
             var previous = _settings;
             var updated = previous with { CapturePaused = paused };
             await _store.SaveSettingsAsync(updated, cancellationToken).ConfigureAwait(false);
@@ -328,20 +352,17 @@ public sealed class InboxService : IAsyncDisposable
         }
         finally
         {
-            _settingsGate.Release();
+            _stateGate.Release();
             InboxChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 
     public async Task DeleteAllAsync(CancellationToken cancellationToken = default)
     {
-        var messageIds = (await _store.ListAsync(cancellationToken).ConfigureAwait(false))
-            .Select(message => message.Id)
-            .ToList();
-        await _store.DeleteAllAsync(cancellationToken).ConfigureAwait(false);
-        foreach (var messageId in messageIds)
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
         {
-            await _reminders.CancelAsync(messageId, cancellationToken).ConfigureAwait(false);
+            await _store.DeleteAllAsync(cancellationToken).ConfigureAwait(false);
+            await _reminders.CancelAllAsync(CancellationToken.None).ConfigureAwait(false);
         }
 
         InboxChanged?.Invoke(this, EventArgs.Empty);
@@ -349,15 +370,21 @@ public sealed class InboxService : IAsyncDisposable
 
     public async Task RunMaintenanceAsync(CancellationToken cancellationToken = default)
     {
-        var now = _timeProvider.GetLocalNow();
-        var expired = await _store.DeleteExpiredAsync(now, cancellationToken).ConfigureAwait(false);
-        foreach (var id in expired)
+        bool changed;
+        using (await LockStateAsync(cancellationToken).ConfigureAwait(false))
         {
-            await _reminders.CancelAsync(id, cancellationToken).ConfigureAwait(false);
+            var now = _timeProvider.GetLocalNow();
+            var expired = await _store.DeleteExpiredAsync(now, cancellationToken).ConfigureAwait(false);
+            foreach (var id in expired)
+            {
+                await _reminders.CancelAsync(id, CancellationToken.None).ConfigureAwait(false);
+            }
+
+            var released = await _store.ReleaseDueAsync(now, cancellationToken).ConfigureAwait(false);
+            changed = expired.Count > 0 || released.Count > 0;
         }
 
-        var released = await _store.ReleaseDueAsync(now, cancellationToken).ConfigureAwait(false);
-        if (expired.Count > 0 || released.Count > 0)
+        if (changed)
         {
             InboxChanged?.Invoke(this, EventArgs.Empty);
         }
@@ -365,8 +392,14 @@ public sealed class InboxService : IAsyncDisposable
 
     public async Task RestoreReminderScheduleAsync(CancellationToken cancellationToken = default)
     {
+        using var lease = await LockStateAsync(cancellationToken).ConfigureAwait(false);
+        await RestoreReminderScheduleCoreAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task RestoreReminderScheduleCoreAsync(CancellationToken cancellationToken)
+    {
         var now = _timeProvider.GetLocalNow();
-        foreach (var message in await _store.ListAsync(cancellationToken).ConfigureAwait(false))
+        foreach (var message in await _store.ListSnoozedAsync(cancellationToken).ConfigureAwait(false))
         {
             if (message.State == InboxState.Snoozed
                 && message.SnoozedUntil is { } dueAt
@@ -383,6 +416,14 @@ public sealed class InboxService : IAsyncDisposable
 
     public async ValueTask DisposeAsync()
     {
+        await _stateGate.WaitAsync().ConfigureAwait(false);
+        using var lease = new StateLease(_stateGate);
+        if (_disposed)
+        {
+            return;
+        }
+
+        _disposed = true;
         var failures = new List<Exception>();
         try
         {
@@ -414,9 +455,6 @@ public sealed class InboxService : IAsyncDisposable
             failures.Add(exception);
         }
 
-        _captureGate.Dispose();
-        _lifecycleGate.Dispose();
-        _settingsGate.Dispose();
         if (failures.Count > 0)
         {
             throw new AggregateException("DingLater 后台服务未能完全释放。", failures);
@@ -428,29 +466,21 @@ public sealed class InboxService : IAsyncDisposable
         CaptureBatch batch,
         CancellationToken cancellationToken)
     {
+        await _captureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        CaptureBatchResult result;
         try
         {
-            await _captureGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                var result = await _store.AppendCaptureBatchAsync(
-                    batch,
-                    _settings.RetentionDays,
-                    cancellationToken).ConfigureAwait(false);
-                if (result.InsertedMessages.Count > 0)
-                {
-                    InboxChanged?.Invoke(this, EventArgs.Empty);
-                }
-            }
-            finally
-            {
-                _captureGate.Release();
-            }
+            result = await _store.AppendCaptureBatchAsync(
+                batch, _settings.RetentionDays, cancellationToken).ConfigureAwait(false);
         }
-        catch
+        finally
         {
-            // Message content must never be written to logs. Source health exposes only generic failure state.
-            throw;
+            _captureGate.Release();
+        }
+
+        if (result.InsertedMessages.Count > 0)
+        {
+            InboxChanged?.Invoke(this, EventArgs.Empty);
         }
     }
 

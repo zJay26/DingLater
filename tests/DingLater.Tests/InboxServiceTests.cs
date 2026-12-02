@@ -30,6 +30,32 @@ public sealed class InboxServiceTests
     }
 
     [TestMethod]
+    public async Task DeleteAll_CanClearUnreadableMessagesAndCancelsReminders()
+    {
+        var now = DateTimeOffset.Now;
+        var source = new FakeCaptureSource();
+        var reminders = new FakeReminders();
+        await using var service = CreateService(reminders, source, new ManualTimeProvider(now));
+        await service.InitializeAsync();
+        var message = await AddDirectAsync(service, source, now);
+        await service.SnoozeAsync(message.Id, now.AddMinutes(15));
+
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={Path.Combine(_directory, "messages.db")}");
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = "UPDATE messages SET body = X'00' WHERE id = $id;";
+        command.Parameters.AddWithValue("$id", message.Id.ToString("D"));
+        await command.ExecuteNonQueryAsync();
+
+        await source.EmitAsync(new CapturedMessage(CaptureSourceKind.Synthetic, now, "群", "人", "完好消息", MessageKind.Normal, 1, "test", SourceIdentity: "healthy"));
+        Assert.AreEqual("完好消息", (await service.ListAsync()).Single().Captured.VisibleBody);
+        await service.RestoreReminderScheduleAsync();
+        await service.DeleteAllAsync();
+        Assert.HasCount(0, await service.ListAsync());
+        Assert.HasCount(0, reminders.Scheduled);
+    }
+
+    [TestMethod]
     public async Task Snooze_RejectsTimeAfterExpiry_AndSchedulesValidTime()
     {
         var now = DateTimeOffset.Parse("2026-08-03T10:00:00+08:00");
@@ -50,6 +76,53 @@ public sealed class InboxServiceTests
 
         Assert.AreEqual(due, reminders.Scheduled[message.Id]);
         Assert.AreEqual(InboxState.Snoozed, (await service.GetAsync(message.Id))?.State);
+    }
+
+    [TestMethod]
+    public async Task Dispose_WaitsForCommittedReminderChanges()
+    {
+        var cancelStarted = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var finishCancel = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var reminders = new FakeReminders { BeforeCancelAll = () => { cancelStarted.SetResult(); return finishCancel.Task; } };
+        await using var service = CreateService(reminders, new FakeCaptureSource(), TimeProvider.System);
+        await service.InitializeAsync();
+        var clearing = service.DeleteAllAsync();
+        await cancelStarted.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var shutdown = service.DisposeAsync().AsTask();
+        try
+        {
+            Assert.IsFalse(shutdown.IsCompleted);
+        }
+        finally
+        {
+            finishCancel.TrySetResult();
+        }
+
+        await Task.WhenAll(clearing, shutdown).WaitAsync(TimeSpan.FromSeconds(5));
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => service.ListAsync());
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(() => service.DeleteAllAsync());
+    }
+
+    [TestMethod]
+    public async Task Snooze_NotifiesSubscribersAfterReleasingTheStateLock()
+    {
+        var now = DateTimeOffset.Now;
+        var source = new FakeCaptureSource();
+        var reminders = new FakeReminders();
+        await using var service = CreateService(reminders, source, new ManualTimeProvider(now));
+        await service.InitializeAsync();
+        var message = await AddDirectAsync(service, source, now);
+        void HandleChange(object? sender, EventArgs args)
+        {
+            service.InboxChanged -= HandleChange;
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            service.MarkHandledAsync(message.Id, timeout.Token).GetAwaiter().GetResult();
+        }
+
+        service.InboxChanged += HandleChange;
+        await service.SnoozeAsync(message.Id, now.AddMinutes(10));
+        Assert.AreEqual(InboxState.Handled, (await service.GetAsync(message.Id))?.State);
+        Assert.HasCount(0, reminders.Scheduled);
     }
 
     [TestMethod]
@@ -312,6 +385,7 @@ public sealed class InboxServiceTests
         internal Dictionary<Guid, bool> Preview { get; } = [];
         internal Dictionary<Guid, int> ScheduleCount { get; } = [];
         internal List<Guid> Cancelled { get; } = [];
+        internal Func<Task>? BeforeCancelAll { get; init; }
         public Task ScheduleAsync(StoredMessage message, DateTimeOffset dueAt, bool includePreview, CancellationToken cancellationToken = default)
         {
             Scheduled[message.Id] = dueAt;
@@ -326,6 +400,13 @@ public sealed class InboxServiceTests
             Cancelled.Add(messageId);
             Scheduled.Remove(messageId);
             return Task.CompletedTask;
+        }
+
+        public Task CancelAllAsync(CancellationToken cancellationToken = default)
+        {
+            Cancelled.AddRange(Scheduled.Keys);
+            Scheduled.Clear();
+            return BeforeCancelAll?.Invoke() ?? Task.CompletedTask;
         }
     }
 

@@ -159,7 +159,7 @@ public sealed class UpdateTests
         cancelled.Cancel();
         using var client = BytesClient([1, 2, 3]);
         await Assert.ThrowsAsync<OperationCanceledException>(() => client.DownloadAsync(Release(), _root, new Progress<double>(), cancelled.Token));
-        Assert.AreEqual(0, Directory.GetFiles(_root, "*.partial", SearchOption.AllDirectories).Length);
+        Assert.IsEmpty(Directory.GetFileSystemEntries(_root));
     }
 
     [TestMethod]
@@ -206,6 +206,31 @@ public sealed class UpdateTests
     }
 
     [TestMethod]
+    public async Task Installer_PreservesUnmanagedFileWhenNewReleaseClaimsItsName()
+    {
+        var source = await MakePackageAsync("new", "2.4.0", ("DingLater.exe", "new"), ("DingLater.dll", "new"), ("notes.txt", "package"));
+        var target = await MakePackageAsync("old", "2.3.0", ("DingLater.exe", "old"), ("DingLater.dll", "old"));
+        await File.WriteAllTextAsync(Path.Combine(target, "notes.txt"), "personal");
+        await Assert.ThrowsExactlyAsync<IOException>(() => PortableUpdateInstaller.InstallAsync(source, target, new Version(2, 4, 0), CancellationToken.None));
+        Assert.AreEqual("personal", await File.ReadAllTextAsync(Path.Combine(target, "notes.txt")));
+        Assert.IsFalse(Directory.Exists(Path.Combine(target, ".dinglater-backup")));
+        await PortableUpdatePackage.ValidateAsync(target, new Version(2, 3, 0), CancellationToken.None);
+    }
+
+    [TestMethod]
+    public async Task Installer_RestoresChangedFilesWhenADestinationParentIsAFile()
+    {
+        var source = await MakePackageAsync("new", "2.4.0", ("DingLater.exe", "new exe"), ("DingLater.dll", "new dll"), ("extras/component.dll", "component"));
+        var target = await MakePackageAsync("old", "2.3.0", ("DingLater.exe", "old exe"), ("DingLater.dll", "old dll"), ("obsolete.dll", "old"));
+        await File.WriteAllTextAsync(Path.Combine(target, "extras"), "personal");
+
+        await Assert.ThrowsExactlyAsync<IOException>(() => PortableUpdateInstaller.InstallAsync(source, target, new Version(2, 4, 0), CancellationToken.None));
+        await PortableUpdatePackage.ValidateAsync(target, new Version(2, 3, 0), CancellationToken.None);
+        Assert.AreEqual("personal", await File.ReadAllTextAsync(Path.Combine(target, "extras")));
+        Assert.IsFalse(Directory.EnumerateFiles(target, "*.tmp", SearchOption.AllDirectories).Any());
+    }
+
+    [TestMethod]
     public async Task Installer_RollsBackAlreadyReplacedFiles_WhenLaterFileIsLocked()
     {
         var source = await MakePackageAsync("new", "2.4.0", ("DingLater.exe", "new exe"), ("DingLater.dll", "new dll"));
@@ -224,7 +249,9 @@ public sealed class UpdateTests
         foreach (var (file, content) in files)
         {
             var bytes = Encoding.UTF8.GetBytes(content);
-            await File.WriteAllBytesAsync(Path.Combine(directory, file), bytes);
+            var path = Path.Combine(directory, file);
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            await File.WriteAllBytesAsync(path, bytes);
             manifest.Add(new(file, bytes.Length, Convert.ToHexString(SHA256.HashData(bytes))));
         }
 

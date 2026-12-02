@@ -59,6 +59,10 @@ public sealed partial class ShellPage : Page
     {
         _updates.PropertyChanged += Updates_PropertyChanged;
         _viewModel.ErrorOccurred += ViewModel_ErrorOccurred;
+        if (_viewModel.LastRefreshError is { } error)
+        {
+            ShowError(error);
+        }
         _viewModel.PropertyChanged += ViewModel_PropertyChanged;
         _viewModel.HealthSources.CollectionChanged += HealthSources_CollectionChanged;
         RefreshHealthList();
@@ -136,7 +140,9 @@ public sealed partial class ShellPage : Page
         _ => InboxItem
     };
 
-    private void ViewModel_ErrorOccurred(object? sender, string message)
+    private void ViewModel_ErrorOccurred(object? sender, string message) => ShowError(message);
+
+    internal void ShowError(string message)
     {
         ErrorInfoBar.Message = message;
         SetBanner(ErrorInfoBar, true);

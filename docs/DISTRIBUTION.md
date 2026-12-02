@@ -21,7 +21,9 @@ BuildOutput\licenses\
 
 ZIP 在生成 `package-files.json` 之前纳入 DingLater 的 MIT 许可证、第三方声明索引，以及已还原组件附带的许可和声明。随包分发时保留这些文件，详见 [第三方组件许可与声明](../THIRD-PARTY-NOTICES.md)。
 
-本机测试直接启动 `BuildOutput\DingLater.exe`，或双击仓库根目录的 `启动最新版本.cmd`。每次构建使用 `.tools` 下独立的临时目录并在结束后清理，同一个工作区的构建以文件锁串行执行。失败的构建不会先删除上一版 `BuildOutput`。如果旧程序仍在使用备份文件，脚本会保留备份并给出路径。
+Windows 构建替换输出目录时会保留 Android 构建生成的 APK 及其 SHA-256 文件。Windows ZIP 只包含自身的发布文件。
+
+本机测试直接启动 `BuildOutput\DingLater.exe`，或双击仓库根目录的 `启动最新版本.cmd`。Windows 构建使用 `.tools` 下独立的临时目录并在结束后清理。两个平台的脚本共用文件锁，同一时间只有一个脚本能写入发布目录。遇到锁占用时，可在另一项构建结束后重试。Windows 新包通过验证后才替换上一版 `BuildOutput`。如果旧程序仍在使用备份文件，脚本会保留备份并给出路径。
 
 构建还会模拟缺失 `System.Private.CoreLib.dll` 和同尺寸 XAML 文件损坏，确认完整性检查能拒绝这两种包。独立复验已有 ZIP：
 

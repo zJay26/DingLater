@@ -1,11 +1,10 @@
 package io.github.zjay26.dinglater.reminder
 
-import io.github.zjay26.dinglater.model.InboxState
-import io.github.zjay26.dinglater.model.StoredMessage
+import io.github.zjay26.dinglater.data.SnoozedReminder
 import java.time.Instant
 
-internal fun remindersToRestore(messages: List<StoredMessage>, now: Instant): List<Pair<String, Instant>> =
-    messages.mapNotNull { message ->
-        val dueAt = message.snoozedUntil
-        if (message.state == InboxState.SNOOZED && dueAt != null && dueAt.isAfter(now)) message.id to dueAt else null
+internal fun remindersToRestore(reminders: List<SnoozedReminder>, now: Instant): List<Pair<String, Instant>> =
+    reminders.mapNotNull { reminder ->
+        if (reminder.expiresAt <= now.toEpochMilli() || reminder.snoozedUntil >= reminder.expiresAt) null
+        else reminder.id to maxOf(now, Instant.ofEpochMilli(reminder.snoozedUntil))
     }

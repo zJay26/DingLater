@@ -28,8 +28,11 @@ public static class PortableUpdateInstaller
             throw new InvalidDataException("仅支持更新到更高版本。");
         }
 
-        var paths = previous.Files.Select(file => file.Path).Concat(next.Files.Select(file => file.Path))
-            .Append("package-files.json").Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var replacements = next.Files.Select(file => file.Path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var previousPaths = previous.Files.Select(file => file.Path.Replace('\\', '/')).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var paths = previousPaths.Union(replacements, StringComparer.OrdinalIgnoreCase).Append("package-files.json").ToArray();
+        replacements.Add("package-files.json");
+        previousPaths.Add("package-files.json");
         var backup = PortableUpdatePackage.SafePath(destination, $".dinglater-backup/{previous.Version}-{Guid.NewGuid():N}");
         var existing = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var relative in paths)
@@ -43,30 +46,50 @@ public static class PortableUpdateInstaller
 
             if (File.Exists(target))
             {
-                var saved = PortableUpdatePackage.SafePath(backup, relative);
-                Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
-                File.Copy(target, saved, overwrite: false);
+                if (!previousPaths.Contains(relative))
+                {
+                    throw new IOException($"新版文件与程序目录中的个人文件重名，请先移走该文件：{relative}");
+                }
+
                 existing.Add(relative);
             }
+        }
+
+        foreach (var relative in existing)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var saved = PortableUpdatePackage.SafePath(backup, relative);
+            Directory.CreateDirectory(Path.GetDirectoryName(saved)!);
+            File.Copy(PortableUpdatePackage.SafePath(destination, relative), saved, overwrite: false);
         }
 
         var changed = new List<string>();
         try
         {
-            var replacements = next.Files.Select(file => file.Path).Append("package-files.json").ToHashSet(StringComparer.OrdinalIgnoreCase);
             foreach (var relative in paths)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 var target = PortableUpdatePackage.SafePath(destination, relative);
-                changed.Add(relative);
                 if (replacements.Contains(relative))
                 {
-                    Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-                    File.Copy(PortableUpdatePackage.SafePath(source, relative), target, overwrite: true);
+                    var parent = Path.GetDirectoryName(target)!;
+                    Directory.CreateDirectory(parent);
+                    var temporary = Path.Combine(parent, $".dinglater-{Guid.NewGuid():N}.tmp");
+                    try
+                    {
+                        File.Copy(PortableUpdatePackage.SafePath(source, relative), temporary, overwrite: false);
+                        File.Move(temporary, target, overwrite: existing.Contains(relative));
+                        changed.Add(relative);
+                    }
+                    finally
+                    {
+                        File.Delete(temporary);
+                    }
                 }
-                else if (File.Exists(target))
+                else if (existing.Contains(relative))
                 {
                     File.Delete(target);
+                    changed.Add(relative);
                 }
             }
 
@@ -84,12 +107,7 @@ public static class PortableUpdateInstaller
                     if (existing.Contains(relative))
                     {
                         var saved = PortableUpdatePackage.SafePath(backup, relative);
-                        // A locked file that was never changed needs no restore.
-                        if (!File.Exists(target) || await PortableUpdatePackage.HashAsync(saved, CancellationToken.None).ConfigureAwait(false)
-                            != await PortableUpdatePackage.HashAsync(target, CancellationToken.None).ConfigureAwait(false))
-                        {
-                            File.Copy(saved, target, overwrite: true);
-                        }
+                        File.Copy(saved, target, overwrite: true);
                     }
                     else if (File.Exists(target))
                     {

@@ -8,6 +8,7 @@ import android.service.notification.StatusBarNotification
 import androidx.core.app.NotificationCompat
 import io.github.zjay26.dinglater.DingLaterApplication
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
@@ -31,11 +32,11 @@ class DingTalkNotificationListener : NotificationListenerService() {
 
     override fun onListenerConnected() {
         super.onListenerConnected()
-        scope.launch { container.preferences.setListenerConnected(true) }
+        container.preferences.setListenerConnected(true)
     }
 
     override fun onListenerDisconnected() {
-        scope.launch { container.preferences.setListenerConnected(false) }
+        container.preferences.setListenerConnected(false)
         requestRebind(ComponentName(this, DingTalkNotificationListener::class.java))
         super.onListenerDisconnected()
     }
@@ -51,9 +52,11 @@ class DingTalkNotificationListener : NotificationListenerService() {
         }
     }
 
-    private suspend fun process(sbn: StatusBarNotification) {
+    private suspend fun process(sbn: StatusBarNotification) = container.withMessageLock {
         try {
             capture(sbn)
+        } catch (cancelled: CancellationException) {
+            throw cancelled
         } catch (exception: Exception) {
             val keyUnavailable = CaptureFailurePolicy.shouldStopCapture(exception)
             runCatching {
@@ -72,7 +75,7 @@ class DingTalkNotificationListener : NotificationListenerService() {
         if (!settings.onboardingCompleted || settings.capturePaused || settings.captureFaulted || sbn.postTime < enabledAt.toEpochMilli()) return
 
         val raw = toRawPayload(sbn)
-        val mapped = mapper.map(raw)
+        val mapped = mapper.map(raw, enabledAt = enabledAt)
         var captured = 0
         var duplicates = 0
         var fingerprintPrefix = container.fingerprints.fingerprint(
@@ -193,6 +196,7 @@ class DingTalkNotificationListener : NotificationListenerService() {
     }
 
     override fun onDestroy() {
+        container.preferences.setListenerConnected(false)
         notificationQueue.close()
         scope.cancel()
         super.onDestroy()

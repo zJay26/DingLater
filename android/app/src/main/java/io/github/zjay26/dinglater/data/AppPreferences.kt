@@ -12,6 +12,9 @@ import io.github.zjay26.dinglater.model.AppSettings
 import io.github.zjay26.dinglater.model.CaptureDiagnostics
 import io.github.zjay26.dinglater.model.PayloadQuality
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import java.time.Instant
@@ -19,8 +22,11 @@ import java.time.Instant
 private val Context.dingLaterDataStore by preferencesDataStore(name = "dinglater_settings")
 
 class AppPreferences(private val context: Context) {
-    val settings: Flow<AppSettings> = context.dingLaterDataStore.data.map(::toSettings)
-    val diagnostics: Flow<CaptureDiagnostics> = context.dingLaterDataStore.data.map(::toDiagnostics)
+    private val listenerConnected = MutableStateFlow(false)
+    val settings: Flow<AppSettings> = combine(context.dingLaterDataStore.data, listenerConnected) { values, connected ->
+        toSettings(values).copy(listenerConnected = connected)
+    }.distinctUntilChanged()
+    val diagnostics: Flow<CaptureDiagnostics> = context.dingLaterDataStore.data.map(::toDiagnostics).distinctUntilChanged()
 
     suspend fun currentSettings(): AppSettings = settings.first()
 
@@ -31,7 +37,12 @@ class AppPreferences(private val context: Context) {
         }
     }
 
-    suspend fun setCapturePaused(paused: Boolean) = update(CAPTURE_PAUSED, paused)
+    suspend fun setCapturePaused(paused: Boolean, now: Instant = Instant.now()) {
+        context.dingLaterDataStore.edit { values ->
+            if (!paused && values[CAPTURE_PAUSED] == true) values[CAPTURE_ENABLED_AT] = now.toEpochMilli()
+            values[CAPTURE_PAUSED] = paused
+        }
+    }
 
     suspend fun setRetentionDays(days: Int) = update(RETENTION_DAYS, days.coerceIn(1, 365))
 
@@ -39,7 +50,7 @@ class AppPreferences(private val context: Context) {
 
     suspend fun setQuickSnoozeMinutes(minutes: Int) = update(QUICK_SNOOZE, minutes.coerceIn(1, 1440))
 
-    suspend fun setListenerConnected(connected: Boolean) = update(LISTENER_CONNECTED, connected)
+    fun setListenerConnected(connected: Boolean) { listenerConnected.value = connected }
 
     suspend fun setCaptureKeyFaulted(faulted: Boolean) = update(CAPTURE_KEY_FAULTED, faulted)
 
@@ -112,7 +123,6 @@ class AppPreferences(private val context: Context) {
         retentionDays = (values[RETENTION_DAYS] ?: 7).coerceIn(1, 365),
         showReminderPreview = values[REMINDER_PREVIEW] ?: false,
         quickSnoozeMinutes = (values[QUICK_SNOOZE] ?: 30).coerceIn(1, 1440),
-        listenerConnected = values[LISTENER_CONNECTED] ?: false,
         captureFaulted = values[CAPTURE_KEY_FAULTED] ?: false
     )
 
@@ -142,7 +152,6 @@ class AppPreferences(private val context: Context) {
         private val RETENTION_DAYS = intPreferencesKey("retention_days")
         private val REMINDER_PREVIEW = booleanPreferencesKey("reminder_preview")
         private val QUICK_SNOOZE = intPreferencesKey("quick_snooze_minutes")
-        private val LISTENER_CONNECTED = booleanPreferencesKey("listener_connected")
         // v1 accidentally treated every transient parse/storage error as a permanent key fault.
         // A new key intentionally discards that sticky state when users install this fix.
         private val CAPTURE_KEY_FAULTED = booleanPreferencesKey("capture_key_faulted_v2")

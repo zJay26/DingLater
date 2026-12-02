@@ -33,29 +33,40 @@ data class MappedNotification(
 )
 
 class NotificationPayloadMapper {
-    fun map(payload: RawNotificationPayload, observedAt: Instant = Instant.now()): MappedNotification {
+    fun map(payload: RawNotificationPayload, observedAt: Instant = Instant.now(), enabledAt: Instant? = null): MappedNotification {
         if (payload.isGroupSummary) return empty(payload)
 
         val conversation = payload.conversationTitle.ifBlank { payload.title }.ifBlank { "未命名会话" }
         var emptyMessagingBodies = 0
         if (payload.messages.isNotEmpty()) {
+            val occurrences = mutableMapOf<RawMessagingMessage, Int>()
             val mapped = payload.messages.mapIndexedNotNull { index, message ->
                 val body = message.text.trim()
                 if (body.isEmpty()) return@mapIndexedNotNull null
+                val sender = message.sender.ifBlank { payload.title }.ifBlank { "发送者未知" }
+                val identity = if (message.timestamp > 0) {
+                    val entry = RawMessagingMessage(body, sender, message.timestamp)
+                    val occurrence = occurrences.getOrDefault(entry, 0)
+                    occurrences[entry] = occurrence + 1
+                    "m:${message.timestamp}:$occurrence"
+                } else {
+                    "${message.timestamp}:$index"
+                }
                 captured(
                     payload = payload,
                     observedAt = observedAt,
                     conversation = conversation,
-                    sender = message.sender.ifBlank { payload.title }.ifBlank { "发送者未知" },
+                    sender = sender,
                     body = body,
                     quality = PayloadQuality.MESSAGING_STYLE,
-                    identitySuffix = "${message.timestamp}:$index",
+                    identitySuffix = identity,
                     messageAt = message.timestamp.takeIf { it > 0 }?.let(Instant::ofEpochMilli)
                 )
             }
             if (mapped.isNotEmpty()) {
                 return MappedNotification(
-                    messages = mapped,
+                    // Updated notifications can carry earlier entries, even after a pause.
+                    messages = mapped.filter { enabledAt == null || it.messageAt?.isBefore(enabledAt) != true },
                     quality = PayloadQuality.MESSAGING_STYLE,
                     titleLength = payload.title.length,
                     bodyLength = mapped.sumOf { it.visibleBody.length },

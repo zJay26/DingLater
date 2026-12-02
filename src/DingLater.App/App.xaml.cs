@@ -1,5 +1,5 @@
-using System.Security.Cryptography;
 using System.ComponentModel;
+using System.Security.Cryptography;
 #if DEBUG
 using DingLater.App.Capture;
 #endif
@@ -72,7 +72,6 @@ public partial class App : Application
         }
 
         _mainWindow = new MainWindow();
-        _mainWindow.HideRequested += MainWindow_HideRequested;
         _mainWindow.Activate();
 
         if (commandLine.Any(arg => string.Equals(arg, "--package-smoke-test", StringComparison.OrdinalIgnoreCase)))
@@ -138,7 +137,8 @@ public partial class App : Application
             var keyProvider = new FileMasterKeyProvider(
                 Path.Combine(dataRoot, "keys", "master.key"),
                 new DpapiSecretProtector());
-            var masterKey = keyProvider.GetOrCreate();
+            var databasePath = Path.Combine(dataRoot, "dinglater.db");
+            var masterKey = File.Exists(databasePath) ? keyProvider.ReadExisting() : keyProvider.GetOrCreate();
             MessageCrypto messageCrypto;
             try
             {
@@ -150,7 +150,7 @@ public partial class App : Application
             }
 
             _messageCrypto = messageCrypto;
-            var store = new SqliteMessageStore(Path.Combine(dataRoot, "dinglater.db"), messageCrypto);
+            var store = new SqliteMessageStore(databasePath, messageCrypto);
             _reminderScheduler = new WindowsReminderScheduler();
 #if DEBUG
             var syntheticSource = new SyntheticCaptureSource();
@@ -182,7 +182,6 @@ public partial class App : Application
                     await ExitApplicationAsync();
                     return;
                 }
-
             }
 
             _viewModel = new MainViewModel(_inbox, startupService, _mainWindow.Dispatch);
@@ -192,12 +191,9 @@ public partial class App : Application
             RebuildShell();
 
             _tray = new TrayIconService();
+            _mainWindow.HideRequested += MainWindow_HideRequested;
             _tray.OpenRequested += (_, _) => _mainWindow.Dispatch(_mainWindow.ShowFromBackground);
-            _tray.PauseToggleRequested += async (_, _) =>
-            {
-                await _viewModel.ToggleCaptureAsync();
-                _mainWindow.Dispatch(() => _tray.SetPaused(_inbox.Settings.CapturePaused));
-            };
+            _tray.PauseToggleRequested += async (_, _) => await _viewModel.ToggleCaptureAsync();
             _tray.ExitRequested += Tray_ExitRequested;
             _tray.MessageOpenRequested += (_, id) => _mainWindow.Dispatch(() => OpenMessage(id));
             _tray.InboxOpenRequested += (_, _) => _mainWindow.Dispatch(OpenInbox);
@@ -207,7 +203,14 @@ public partial class App : Application
             InitializeAlwaysOnTop();
             UpdateTrayStatus();
             _reminderScheduler.ReminderDue += ReminderScheduler_ReminderDue;
-            await _inbox.RestoreReminderScheduleAsync();
+            try
+            {
+                await _inbox.RestoreReminderScheduleAsync();
+            }
+            catch (CryptographicException)
+            {
+                _shellPage?.ShowError("稍后提醒未能恢复。本地消息无法解密，请检查数据备份。如需重新开始，可在设置中删除全部本地消息。");
+            }
 
             await _inbox.StartCaptureAsync();
 #if DEBUG
@@ -222,6 +225,11 @@ public partial class App : Application
             _maintenanceTimer.Interval = TimeSpan.FromMinutes(1);
             _maintenanceTimer.Tick += async (_, _) =>
             {
+                if (_exiting)
+                {
+                    return;
+                }
+
                 _viewModel.RefreshIfDayChanged();
                 await _inbox.RunMaintenanceAsync();
                 if (!demoMode && _updates is not null)
@@ -288,6 +296,11 @@ public partial class App : Application
 
     private void ViewModel_PropertyChanged(object? sender, PropertyChangedEventArgs args)
     {
+        if (args.PropertyName == nameof(MainViewModel.CapturePaused) && _viewModel is not null)
+        {
+            _tray?.SetPaused(_viewModel.CapturePaused);
+        }
+
         if (args.PropertyName == nameof(MainViewModel.Settings))
         {
             _updates?.SettingsChanged();
@@ -547,6 +560,7 @@ public partial class App : Application
         CreateUpdateViewModel();
         RebuildShell();
         _tray = new TrayIconService();
+        _mainWindow.HideRequested += MainWindow_HideRequested;
         _tray.MessageOpenRequested += (_, id) => _mainWindow.Dispatch(() => OpenMessage(id));
         _tray.InboxOpenRequested += (_, _) => _mainWindow.Dispatch(OpenInbox);
         _tray.MarkAllHandledAsync = () => _viewModel.MarkAllHandledAsync(InboxSection.Inbox);

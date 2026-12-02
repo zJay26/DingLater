@@ -44,7 +44,7 @@ Android 版不提供“群聊仅收 @我”开关；实际范围完全服从钉�
 ## 自动验证范围
 
 - JVM：通知字段优先级、空载荷/群摘要过滤、降级质量、提醒恢复筛选，以及普通异常不会永久停止捕获。
-- 设备测试：Room 去重/状态/到期清理、schema v1 基线、Android Keystore AES-GCM 往返与随机 nonce、HMAC 稳定性、首次启动关键说明。
+- 设备测试覆盖 Room 去重、状态变更、到期清理、关闭预览时的提醒，以及 v1→v2 升级时保留已有密文和提醒。它们还验证 Android Keystore AES-GCM 往返、随机 nonce、HMAC 稳定性和首次启动说明。
 - Lint/Manifest：禁止网络、Accessibility、存储读取、精确闹钟权限；备份关闭；API 29 兼容检查。
 - APK：Debug 签名、版本号、权限清单与 SHA-256。
 

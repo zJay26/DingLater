@@ -44,6 +44,11 @@ internal static class LegacyMsixDataMigrator
         CancellationToken cancellationToken = default)
     {
         var targetDatabase = Path.Combine(targetRoot, "dinglater.db");
+        if (File.Exists(targetDatabase))
+        {
+            throw new IOException("目标消息库已存在，无法执行迁移。");
+        }
+
         if (!File.Exists(Path.Combine(source, "dinglater.db"))
             || !File.Exists(Path.Combine(source, "keys", "master.key")))
         {
@@ -80,7 +85,16 @@ internal static class LegacyMsixDataMigrator
             }
 
             Directory.CreateDirectory(Path.Combine(targetRoot, "keys"));
-            File.Move(temporaryKey, Path.Combine(targetRoot, "keys", "master.key"), overwrite: true);
+            var targetKey = Path.Combine(targetRoot, "keys", "master.key");
+            try
+            {
+                File.Move(temporaryKey, targetKey, overwrite: false);
+            }
+            catch (IOException) when (File.Exists(targetKey)
+                && File.ReadAllBytes(targetKey).AsSpan().SequenceEqual(File.ReadAllBytes(temporaryKey)))
+            {
+                // Resume a migration interrupted after copying the protected key.
+            }
             File.Move(temporaryDatabase, targetDatabase, overwrite: false);
         }
         finally

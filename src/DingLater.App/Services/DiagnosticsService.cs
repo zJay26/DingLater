@@ -15,7 +15,7 @@ internal static class DiagnosticsService
             $"OS: {RuntimeInformation.OSDescription}",
             $"Architecture: {RuntimeInformation.OSArchitecture}",
             $"Generated: {DateTimeOffset.Now:O}",
-            "Runtime network: disabled by design",
+            "Network: GitHub release updates only",
             "Message content included: no"
         };
         lines.AddRange(health.Select(item =>

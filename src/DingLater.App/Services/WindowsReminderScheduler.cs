@@ -14,6 +14,7 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
     private static readonly TimeSpan ClockRecheckInterval = TimeSpan.FromMinutes(1);
     private readonly object _sync = new();
     private readonly Dictionary<Guid, ScheduledReminder> _scheduled = [];
+    private readonly SortedSet<(DateTimeOffset DueAt, Guid Id)> _byDue = [];
     private readonly TimeProvider _timeProvider;
     private readonly ITimer _timer;
     private bool _disposed;
@@ -41,7 +42,13 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
                 throw new ArgumentOutOfRangeException(nameof(dueAt), "提醒必须早于消息清理时间，且消息处于稍后提醒状态。");
             }
 
+            if (_scheduled.TryGetValue(message.Id, out var previous))
+            {
+                _byDue.Remove((previous.DueAt, message.Id));
+            }
+
             _scheduled[message.Id] = new ScheduledReminder(message, dueAt, includePreview);
+            _byDue.Add((dueAt, message.Id));
             ArmTimer();
         }
 
@@ -53,8 +60,25 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
         cancellationToken.ThrowIfCancellationRequested();
         lock (_sync)
         {
-            if (!_disposed && _scheduled.Remove(messageId))
+            if (!_disposed && _scheduled.Remove(messageId, out var removed))
             {
+                _byDue.Remove((removed.DueAt, messageId));
+                ArmTimer();
+            }
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task CancelAllAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (_sync)
+        {
+            if (!_disposed)
+            {
+                _scheduled.Clear();
+                _byDue.Clear();
                 ArmTimer();
             }
         }
@@ -73,6 +97,7 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
 
             _disposed = true;
             _scheduled.Clear();
+            _byDue.Clear();
             _timer.Dispose();
         }
     }
@@ -87,8 +112,8 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
             }
 
             var now = _timeProvider.GetUtcNow();
-            var ready = _scheduled.Values.Where(item => item.DueAt <= now || item.Message.ExpiresAt <= now)
-                .OrderBy(item => item.DueAt).ToList();
+            var ready = _byDue.TakeWhile(entry => entry.DueAt <= now)
+                .Select(entry => _scheduled[entry.Id]).ToList();
             foreach (var item in ready)
             {
                 // An earlier callback can cancel or replace another item in this batch.
@@ -98,6 +123,7 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
                 }
 
                 _scheduled.Remove(item.Message.Id);
+                _byDue.Remove((item.DueAt, item.Message.Id));
                 if (item.Message.ExpiresAt <= now)
                 {
                     continue;
@@ -125,7 +151,7 @@ public sealed class WindowsReminderScheduler : IReminderScheduler, IDisposable
         var delay = Timeout.InfiniteTimeSpan;
         if (_scheduled.Count > 0)
         {
-            delay = _scheduled.Values.Min(item => item.DueAt) - _timeProvider.GetUtcNow();
+            delay = _byDue.Min.DueAt - _timeProvider.GetUtcNow();
             delay = delay <= TimeSpan.Zero ? TimeSpan.Zero
                 : delay > ClockRecheckInterval ? ClockRecheckInterval : delay;
         }
