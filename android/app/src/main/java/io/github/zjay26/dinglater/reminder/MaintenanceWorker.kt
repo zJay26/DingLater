@@ -4,13 +4,15 @@ import android.content.Context
 import androidx.work.CoroutineWorker
 import androidx.work.WorkerParameters
 import io.github.zjay26.dinglater.DingLaterApplication
+import kotlinx.coroutines.CancellationException
 
 class MaintenanceWorker(context: Context, params: WorkerParameters) : CoroutineWorker(context, params) {
     override suspend fun doWork(): Result = try {
         val container = (applicationContext as DingLaterApplication).container
-        container.repository.runMaintenance()
-        container.reminders.reschedule(container.repository.listSnoozed())
+        container.refreshReminders()
         Result.success()
+    } catch (cancelled: CancellationException) {
+        throw cancelled
     } catch (_: Exception) {
         Result.retry()
     }

@@ -1,5 +1,7 @@
 # DingLater 隐私与安全说明
 
+本页说明 Windows 客户端的数据处理方式。Android 客户端的通知权限、加密存储和留存策略见 [Android 版说明](ANDROID.md)。
+
 ## 数据来源
 
 DingLater 只读访问当前 Windows 用户 `%APPDATA%\DingTalk` 下经过格式验证的 V3 数据：
@@ -27,7 +29,7 @@ DingLater 不主动把明文快照、聊天截图或消息诊断写入磁盘。�
 
 - 会话名、发送者、正文和来源标识分别使用随机 96 位 nonce 的 AES-256-GCM 加密。
 - 去重键使用主密钥派生的 HMAC-SHA256；不会保存正文或会话名的普通哈希。
-- 32 字节主密钥由 DPAPI `CurrentUser` 保护。
+- 32 字节主密钥由 DPAPI `CurrentUser` 保护。恢复备份时，需要在原 Windows 用户下使用与消息库配套的 `keys\master.key`。已有消息库缺少密钥时，应用会提示恢复备份。
 - checkpoint 仅保存来源类别、随机化账号指纹、0–127 分表编号和自增位置，不保存 UID、salt、联系人或正文。
 - 明文元数据仅包括 UUID、时间、状态、来源/消息类别、置信度、兼容版本和应用设置。
 

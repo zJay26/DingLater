@@ -1,13 +1,14 @@
-"""Render deterministic DingLater application and tray icon assets.
+"""Render DingLater application and tray icon assets.
 
 The active icon and all selectable alternatives have matching SVG sources under
-``Assets/IconCandidates``.  Pillow is used only as the deterministic rasterizer
-for the PNG/ICO files consumed by Windows.
+``Assets/IconCandidates``. Pillow renders the PNG/ICO files consumed by Windows.
+The documentation preview uses the available system fonts.
 """
 
 from __future__ import annotations
 
 from pathlib import Path
+from shutil import copyfile
 from typing import Callable
 
 from PIL import Image, ImageDraw, ImageFont
@@ -23,15 +24,14 @@ WHITE = "#FFFFFF"
 BADGE_RED = "#E53935"
 
 
-def _surface(size: int, canvas: tuple[int, int] | None) -> tuple[Image.Image, ImageDraw.ImageDraw, int, int, int]:
-    width, height = canvas or (size, size)
+def _surface(size: int) -> tuple[Image.Image, ImageDraw.ImageDraw, int]:
     supersample = 4
-    image = Image.new("RGBA", (width * supersample, height * supersample), (0, 0, 0, 0))
-    return image, ImageDraw.Draw(image), width, height, supersample
+    image = Image.new("RGBA", (size * supersample, size * supersample), (0, 0, 0, 0))
+    return image, ImageDraw.Draw(image), supersample
 
 
-def _finish(image: Image.Image, width: int, height: int) -> Image.Image:
-    return image.resize((width, height), Image.Resampling.LANCZOS)
+def _finish(image: Image.Image, size: int) -> Image.Image:
+    return image.resize((size, size), Image.Resampling.LANCZOS)
 
 
 def _rounded_square(
@@ -43,7 +43,7 @@ def _rounded_square(
     fill: str,
     inset_ratio: float = 0.015,
     radius_ratio: float = 0.275,
-) -> tuple[float, float, float, float]:
+) -> None:
     inset = size * inset_ratio
     left = cx - size / 2 + inset
     top = cy - size / 2 + inset
@@ -54,7 +54,6 @@ def _rounded_square(
         radius=int(size * radius_ratio * scale),
         fill=fill,
     )
-    return left, top, right, bottom
 
 
 def _clock(
@@ -88,27 +87,27 @@ def _clock(
     )
 
 
-def full_clock(size: int, *, canvas: tuple[int, int] | None = None, attention: bool = False) -> Image.Image:
-    image, draw, width, height, scale = _surface(size, canvas)
-    cx, cy = width / 2, height / 2
+def full_clock(size: int) -> Image.Image:
+    image, draw, scale = _surface(size)
+    cx = cy = size / 2
     _rounded_square(
         draw,
         cx,
         cy,
         size,
         scale,
-        "#8998E5" if attention else "#6576C9",
+        "#6576C9",
         inset_ratio=0,
         radius_ratio=0.235,
     )
     _clock(draw, cx, cy - size * 0.015, size, scale, radius_ratio=0.275, stroke_ratio=0.068)
-    return _finish(image, width, height)
+    return _finish(image, size)
 
 
-def chat_clock(size: int, *, canvas: tuple[int, int] | None = None, attention: bool = False) -> Image.Image:
-    image, draw, width, height, scale = _surface(size, canvas)
-    cx, cy = width / 2, height / 2
-    color = "#35B8FF" if attention else "#148BE5"
+def chat_clock(size: int) -> Image.Image:
+    image, draw, scale = _surface(size)
+    cx = cy = size / 2
+    color = "#148BE5"
     left, top = cx - size * 0.485, cy - size * 0.475
     right, bottom = cx + size * 0.485, cy + size * 0.345
     draw.rounded_rectangle(
@@ -125,13 +124,13 @@ def chat_clock(size: int, *, canvas: tuple[int, int] | None = None, attention: b
         fill=color,
     )
     _clock(draw, cx - size * 0.015, cy - size * 0.06, size, scale, radius_ratio=0.235)
-    return _finish(image, width, height)
+    return _finish(image, size)
 
 
-def bookmark_clock(size: int, *, canvas: tuple[int, int] | None = None, attention: bool = False) -> Image.Image:
-    image, draw, width, height, scale = _surface(size, canvas)
-    cx, cy = width / 2, height / 2
-    color = "#9A7BFF" if attention else "#7758D5"
+def bookmark_clock(size: int) -> Image.Image:
+    image, draw, scale = _surface(size)
+    cx = cy = size / 2
+    color = "#7758D5"
     left, top = cx - size * 0.43, cy - size * 0.485
     right, bottom = cx + size * 0.43, cy + size * 0.475
     draw.rounded_rectangle(
@@ -148,13 +147,13 @@ def bookmark_clock(size: int, *, canvas: tuple[int, int] | None = None, attentio
         fill=(0, 0, 0, 0),
     )
     _clock(draw, cx, cy - size * 0.075, size, scale, radius_ratio=0.225)
-    return _finish(image, width, height)
+    return _finish(image, size)
 
 
-def hourglass(size: int, *, canvas: tuple[int, int] | None = None, attention: bool = False) -> Image.Image:
-    image, draw, width, height, scale = _surface(size, canvas)
-    cx, cy = width / 2, height / 2
-    _rounded_square(draw, cx, cy, size, scale, "#FF9076" if attention else "#ED684B")
+def hourglass(size: int) -> Image.Image:
+    image, draw, scale = _surface(size)
+    cx = cy = size / 2
+    _rounded_square(draw, cx, cy, size, scale, "#ED684B")
     x0, x1 = cx - size * 0.22, cx + size * 0.22
     y0, y1 = cy - size * 0.28, cy + size * 0.28
     stroke = max(1, round(size * 0.065)) * scale
@@ -176,10 +175,10 @@ def hourglass(size: int, *, canvas: tuple[int, int] | None = None, attention: bo
         fill=WHITE,
         width=stroke,
     )
-    return _finish(image, width, height)
+    return _finish(image, size)
 
 
-VARIANTS: dict[str, Callable[..., Image.Image]] = {
+VARIANTS: dict[str, Callable[[int], Image.Image]] = {
     "full-clock": full_clock,
     "chat-clock": chat_clock,
     "bookmark-clock": bookmark_clock,
@@ -187,7 +186,7 @@ VARIANTS: dict[str, Callable[..., Image.Image]] = {
 }
 
 
-def save_ico(path: Path, render: Callable[..., Image.Image]) -> None:
+def save_ico(path: Path, render: Callable[[int], Image.Image]) -> None:
     frames = [render(value) for value in ICON_SIZES]
     frames[-1].save(
         path,
@@ -267,10 +266,7 @@ def main() -> None:
     DOC_ASSETS.mkdir(parents=True, exist_ok=True)
     active = VARIANTS[ACTIVE_VARIANT]
 
-    active(44).save(ASSETS / "Square44x44Logo.png")
-    active(50).save(ASSETS / "StoreLogo.png")
-    active(150).save(ASSETS / "Square150x150Logo.png")
-    active(144, canvas=(310, 150)).save(ASSETS / "Wide310x150Logo.png")
+    copyfile(CANDIDATES / f"{ACTIVE_VARIANT}.svg", ASSETS / "DingLaterMark.svg")
     save_ico(ASSETS / "DingLater.ico", active)
     save_ico(ASSETS / "DingLaterTray.ico", active)
 

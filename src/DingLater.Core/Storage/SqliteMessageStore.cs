@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Security.Cryptography;
 using System.Text.Json;
 using DingLater.Core.Models;
 using DingLater.Core.Security;
@@ -12,6 +13,7 @@ public sealed class SqliteMessageStore : IMessageStore
     private readonly string _databasePath;
     private readonly MessageCrypto _crypto;
     private readonly SemaphoreSlim _gate = new(1, 1);
+    private bool _disposed;
 
     public SqliteMessageStore(string databasePath, MessageCrypto crypto)
     {
@@ -161,6 +163,9 @@ public sealed class SqliteMessageStore : IMessageStore
     public Task<IReadOnlyList<StoredMessage>> ListAsync(CancellationToken cancellationToken = default) =>
         ReadManyAsync("SELECT * FROM messages ORDER BY captured_at_utc DESC;", cancellationToken);
 
+    public Task<IReadOnlyList<StoredMessage>> ListSnoozedAsync(CancellationToken cancellationToken = default) =>
+        ReadManyAsync($"SELECT * FROM messages WHERE state = {(int)InboxState.Snoozed};", cancellationToken);
+
     public async Task<StoredMessage?> GetAsync(Guid id, CancellationToken cancellationToken = default)
     {
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -239,25 +244,14 @@ public sealed class SqliteMessageStore : IMessageStore
         try
         {
             await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
-            var ids = await SelectIdsAsync(connection,
-                "SELECT id FROM messages WHERE state = $state AND snoozed_until_utc <= $now;",
-                ("$state", (object)(int)InboxState.Snoozed), ("$now", ToUnix(now)), cancellationToken).ConfigureAwait(false);
-            if (ids.Count == 0)
-            {
-                return ids;
-            }
-
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                UPDATE messages
-                SET state = $inbox, snoozed_until_utc = NULL, updated_at_utc = $now
-                WHERE state = $snoozed AND snoozed_until_utc <= $now;
-                """;
-            command.Parameters.AddWithValue("$inbox", (int)InboxState.Inbox);
-            command.Parameters.AddWithValue("$snoozed", (int)InboxState.Snoozed);
-            command.Parameters.AddWithValue("$now", ToUnix(now));
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return ids;
+            return await SelectIdsAsync(connection,
+                """
+                UPDATE messages SET state = $inbox, snoozed_until_utc = NULL, updated_at_utc = $now
+                WHERE state = $snoozed AND snoozed_until_utc <= $now
+                RETURNING id;
+                """,
+                [("$inbox", (int)InboxState.Inbox), ("$snoozed", (int)InboxState.Snoozed), ("$now", ToUnix(now))],
+                cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -271,14 +265,9 @@ public sealed class SqliteMessageStore : IMessageStore
         try
         {
             await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
-            var ids = await SelectIdsAsync(connection,
-                "SELECT id FROM messages WHERE expires_at_utc <= $now;",
-                ("$now", (object)ToUnix(now)), cancellationToken).ConfigureAwait(false);
-            await using var command = connection.CreateCommand();
-            command.CommandText = "DELETE FROM messages WHERE expires_at_utc <= $now;";
-            command.Parameters.AddWithValue("$now", ToUnix(now));
-            await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            return ids;
+            return await SelectIdsAsync(connection,
+                "DELETE FROM messages WHERE expires_at_utc <= $now RETURNING id;",
+                [("$now", ToUnix(now))], cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -298,42 +287,6 @@ public sealed class SqliteMessageStore : IMessageStore
             command.Parameters.AddWithValue("$days", TimeSpan.FromDays(retentionDays).TotalMilliseconds);
             command.Parameters.AddWithValue("$now", ToUnix(now));
             return Convert.ToInt32(await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false), CultureInfo.InvariantCulture);
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
-
-    public async Task<IReadOnlyList<Guid>> ApplyRetentionAsync(int retentionDays, DateTimeOffset now, CancellationToken cancellationToken = default)
-    {
-        retentionDays = Math.Clamp(retentionDays, 1, 365);
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
-            await using var transaction = await connection.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
-            await using (var update = connection.CreateCommand())
-            {
-                update.Transaction = (SqliteTransaction)transaction;
-                update.CommandText = "UPDATE messages SET expires_at_utc = captured_at_utc + $days;";
-                update.Parameters.AddWithValue("$days", (long)TimeSpan.FromDays(retentionDays).TotalMilliseconds);
-                await update.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            var ids = await SelectIdsAsync(connection,
-                "SELECT id FROM messages WHERE expires_at_utc <= $now;",
-                ("$now", (object)ToUnix(now)), cancellationToken, (SqliteTransaction)transaction).ConfigureAwait(false);
-            await using (var delete = connection.CreateCommand())
-            {
-                delete.Transaction = (SqliteTransaction)transaction;
-                delete.CommandText = "DELETE FROM messages WHERE expires_at_utc <= $now;";
-                delete.Parameters.AddWithValue("$now", ToUnix(now));
-                await delete.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
-            }
-
-            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
-            return ids;
         }
         finally
         {
@@ -411,7 +364,7 @@ public sealed class SqliteMessageStore : IMessageStore
                 WHERE expires_at_utc <= $now
                    OR (state = $snoozed AND snoozed_until_utc >= expires_at_utc);
                 """,
-                ("$now", (object)ToUnix(now)), ("$snoozed", (int)InboxState.Snoozed),
+                [("$now", ToUnix(now)), ("$snoozed", (int)InboxState.Snoozed)],
                 cancellationToken, transaction).ConfigureAwait(false);
 
             command.Parameters.Clear();
@@ -486,10 +439,11 @@ public sealed class SqliteMessageStore : IMessageStore
         }
     }
 
-    public ValueTask DisposeAsync()
+    public async ValueTask DisposeAsync()
     {
-        _gate.Dispose();
-        return ValueTask.CompletedTask;
+        await _gate.WaitAsync().ConfigureAwait(false);
+        _disposed = true;
+        _gate.Release();
     }
 
     private async Task InitializeCoreAsync(CancellationToken cancellationToken)
@@ -575,7 +529,14 @@ public sealed class SqliteMessageStore : IMessageStore
             var result = new List<StoredMessage>();
             while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             {
-                result.Add(ReadMessage(reader));
+                try
+                {
+                    result.Add(ReadMessage(reader));
+                }
+                catch (CryptographicException)
+                {
+                    // Keep the damaged row on disk and continue reading the other messages.
+                }
             }
 
             return result;
@@ -764,6 +725,7 @@ public sealed class SqliteMessageStore : IMessageStore
 
     private async Task<SqliteConnection> OpenAsync(CancellationToken cancellationToken)
     {
+        ObjectDisposedException.ThrowIf(_disposed, this);
         var builder = new SqliteConnectionStringBuilder
         {
             DataSource = _databasePath,
@@ -787,23 +749,6 @@ public sealed class SqliteMessageStore : IMessageStore
             throw;
         }
     }
-
-    private static async Task<List<Guid>> SelectIdsAsync(
-        SqliteConnection connection,
-        string sql,
-        (string Name, object Value) parameter,
-        CancellationToken cancellationToken,
-        SqliteTransaction? transaction = null) =>
-        await SelectIdsAsync(connection, sql, [parameter], cancellationToken, transaction).ConfigureAwait(false);
-
-    private static async Task<List<Guid>> SelectIdsAsync(
-        SqliteConnection connection,
-        string sql,
-        (string Name, object Value) first,
-        (string Name, object Value) second,
-        CancellationToken cancellationToken,
-        SqliteTransaction? transaction = null) =>
-        await SelectIdsAsync(connection, sql, [first, second], cancellationToken, transaction).ConfigureAwait(false);
 
     private static async Task<List<Guid>> SelectIdsAsync(
         SqliteConnection connection,

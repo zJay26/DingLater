@@ -1,6 +1,7 @@
 package io.github.zjay26.dinglater
 
 import android.Manifest
+import android.app.NotificationManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
@@ -26,7 +27,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        requestedMessageId = intent.getStringExtra(ReminderScheduler.EXTRA_MESSAGE_ID)
+        requestedMessageId = (savedInstanceState ?: intent.extras)?.getString(ReminderScheduler.EXTRA_MESSAGE_ID)
         setContent {
             DingLaterTheme {
                 val context = LocalContext.current
@@ -36,6 +37,10 @@ class MainActivity : ComponentActivity() {
                 DingLaterApp(
                     viewModel = viewModel,
                     requestedMessageId = requestedMessageId,
+                    consumeMessageRequest = {
+                        requestedMessageId = null
+                        intent.removeExtra(ReminderScheduler.EXTRA_MESSAGE_ID)
+                    },
                     openNotificationAccess = {
                         context.startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
                     },
@@ -45,6 +50,14 @@ class MainActivity : ComponentActivity() {
                         ) {
                             notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
                         }
+                    },
+                    openReminderSettings = {
+                        val enabled = getSystemService(NotificationManager::class.java).areNotificationsEnabled()
+                        val settings = if (enabled) Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS else Settings.ACTION_APP_NOTIFICATION_SETTINGS
+                        context.startActivity(Intent(settings).apply {
+                            putExtra(Settings.EXTRA_APP_PACKAGE, packageName)
+                            if (enabled) putExtra(Settings.EXTRA_CHANNEL_ID, DingLaterApplication.REMINDER_CHANNEL_ID)
+                        })
                     }
                 )
             }
@@ -53,7 +66,13 @@ class MainActivity : ComponentActivity() {
 
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        setIntent(intent)
         requestedMessageId = intent.getStringExtra(ReminderScheduler.EXTRA_MESSAGE_ID)
+    }
+
+    override fun onSaveInstanceState(outState: Bundle) {
+        super.onSaveInstanceState(outState)
+        outState.putString(ReminderScheduler.EXTRA_MESSAGE_ID, requestedMessageId)
     }
 
     override fun onResume() {

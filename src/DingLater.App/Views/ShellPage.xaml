@@ -192,7 +192,7 @@
                         Margin="0,12,0,0"
                         IsClosable="False"
                         IsOpen="False"
-                        Message="新消息不会进入待处理；已保存的消息和稍后提醒不受影响。"
+                        Message="恢复后会从上次记录的位置继续，补收暂停期间已同步到本机的消息。已有稍后提醒仍会按时触发。"
                         Severity="Warning"
                         Title="捕获已暂停"
                         Visibility="Collapsed">

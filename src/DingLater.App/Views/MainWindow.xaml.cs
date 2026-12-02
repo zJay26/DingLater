@@ -124,7 +124,7 @@ public sealed partial class MainWindow : Window
 
     private void AppWindow_Closing(AppWindow sender, AppWindowClosingEventArgs args)
     {
-        if (_allowClose)
+        if (_allowClose || HideRequested is null)
         {
             return;
         }

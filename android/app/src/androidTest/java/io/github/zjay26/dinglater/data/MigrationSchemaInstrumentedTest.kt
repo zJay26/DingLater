@@ -16,8 +16,16 @@ class MigrationSchemaInstrumentedTest {
     )
 
     @Test
-    fun versionOneSchemaCanBeCreatedAndValidated() {
-        helper.createDatabase("migration-schema-test", 1).close()
-        helper.runMigrationsAndValidate("migration-schema-test", 1, true)
+    fun versionOneRowsSurviveTheReminderAndDeduplicationUpdate() {
+        helper.createDatabase("migration-schema-test", 1).use { db ->
+            db.execSQL("""INSERT INTO messages VALUES ('saved','fp',1,1,200,2,'SNOOZED',100,'BIG_TEXT','pkg',X'01','v',0,X'02',X'03',X'04')""")
+        }
+        helper.runMigrationsAndValidate("migration-schema-test", 2, true).use { db ->
+            db.query("SELECT snoozedUntil, hex(body) FROM messages WHERE id='saved'").use { rows ->
+                org.junit.Assert.assertTrue(rows.moveToFirst())
+                org.junit.Assert.assertEquals(100L, rows.getLong(0))
+                org.junit.Assert.assertEquals("04", rows.getString(1))
+            }
+        }
     }
 }

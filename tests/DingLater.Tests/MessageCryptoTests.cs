@@ -8,6 +8,39 @@ namespace DingLater.Tests;
 public sealed class MessageCryptoTests
 {
     [TestMethod]
+    public async Task ConcurrentFirstUse_PreservesOneMasterKey()
+    {
+        var root = Directory.CreateTempSubdirectory("DingLater.KeyTest-");
+        try
+        {
+            using var barrier = new Barrier(2);
+            var provider = new FileMasterKeyProvider(Path.Combine(root.FullName, "master.key"), new ConcurrentProtector(barrier));
+            Assert.ThrowsExactly<CryptographicException>(() => provider.ReadExisting());
+            Assert.HasCount(0, root.GetFiles());
+            var keys = await Task.WhenAll(Task.Run(provider.GetOrCreate), Task.Run(provider.GetOrCreate));
+            CollectionAssert.AreEqual(keys[0], keys[1]);
+            CollectionAssert.AreEqual(keys[0], provider.GetOrCreate());
+            CollectionAssert.AreEqual(keys[0], provider.ReadExisting());
+            Assert.HasCount(1, root.GetFiles());
+        }
+        finally
+        {
+            root.Delete(recursive: true);
+        }
+    }
+
+    private sealed class ConcurrentProtector(Barrier barrier) : ISecretProtector
+    {
+        public byte[] Protect(byte[] plaintext)
+        {
+            Assert.IsTrue(barrier.SignalAndWait(TimeSpan.FromSeconds(10)));
+            return plaintext.ToArray();
+        }
+
+        public byte[] Unprotect(byte[] protectedBytes) => protectedBytes.ToArray();
+    }
+
+    [TestMethod]
     public void Encrypt_RoundTrips_WithoutPlaintextBytes()
     {
         using var crypto = new MessageCrypto(RandomNumberGenerator.GetBytes(32));

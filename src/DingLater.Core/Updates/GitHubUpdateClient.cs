@@ -103,6 +103,7 @@ public sealed class GitHubUpdateClient : IUpdateClient, IDisposable
             {
                 var buffer = new byte[81920];
                 long received = 0;
+                var lastPercent = -1;
                 int count;
                 while ((count = await input.ReadAsync(buffer, timeout.Token).ConfigureAwait(false)) > 0)
                 {
@@ -114,7 +115,12 @@ public sealed class GitHubUpdateClient : IUpdateClient, IDisposable
 
                     hash.AppendData(buffer, 0, count);
                     await output.WriteAsync(buffer.AsMemory(0, count), timeout.Token).ConfigureAwait(false);
-                    progress.Report(95d * received / release.Size);
+                    var percent = (int)(95L * received / release.Size);
+                    if (percent != lastPercent)
+                    {
+                        progress.Report(percent);
+                        lastPercent = percent;
+                    }
                 }
 
                 if (received != release.Size || !Convert.ToHexString(hash.GetHashAndReset()).Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
@@ -134,6 +140,11 @@ public sealed class GitHubUpdateClient : IUpdateClient, IDisposable
             if (File.Exists(partial))
             {
                 File.Delete(partial);
+            }
+
+            if (Directory.Exists(work) && !Directory.EnumerateFileSystemEntries(work).Any())
+            {
+                Directory.Delete(work);
             }
         }
     }

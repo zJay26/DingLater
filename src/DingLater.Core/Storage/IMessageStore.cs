@@ -15,13 +15,13 @@ public interface IMessageStore : IAsyncDisposable
         string accountFingerprint,
         CancellationToken cancellationToken = default);
     Task<IReadOnlyList<StoredMessage>> ListAsync(CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<StoredMessage>> ListSnoozedAsync(CancellationToken cancellationToken = default);
     Task<StoredMessage?> GetAsync(Guid id, CancellationToken cancellationToken = default);
     Task UpdateStateAsync(Guid id, InboxState state, DateTimeOffset? snoozedUntil, DateTimeOffset updatedAt, CancellationToken cancellationToken = default);
     Task<int> UpdateStateByStateAsync(InboxState currentState, InboxState state, DateTimeOffset updatedAt, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Guid>> ReleaseDueAsync(DateTimeOffset now, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Guid>> DeleteExpiredAsync(DateTimeOffset now, CancellationToken cancellationToken = default);
     Task<int> CountExpiringWhenRetentionChangesAsync(int retentionDays, DateTimeOffset now, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<Guid>> ApplyRetentionAsync(int retentionDays, DateTimeOffset now, CancellationToken cancellationToken = default);
     Task<AppSettings> GetSettingsAsync(CancellationToken cancellationToken = default);
     Task SaveSettingsAsync(AppSettings settings, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Guid>> SaveSettingsAndApplyRetentionAsync(AppSettings settings, DateTimeOffset now, CancellationToken cancellationToken = default);

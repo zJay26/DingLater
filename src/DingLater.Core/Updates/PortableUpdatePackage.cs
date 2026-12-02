@@ -19,6 +19,7 @@ public static class PortableUpdatePackage
         if (string.IsNullOrWhiteSpace(relative) || Path.IsPathRooted(relative)
             || parts.Any(part => string.IsNullOrWhiteSpace(part) || part is "." or ".."
                 || part.EndsWith('.') || part.EndsWith(' ') || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0
+                || part.AsSpan().ContainsAny("<>:\"|?*")
                 || IsDeviceName(part)))
         {
             throw new InvalidDataException($"更新包包含不安全路径：{relative}");
@@ -76,6 +77,7 @@ public static class PortableUpdatePackage
         }
 
         Directory.CreateDirectory(destination);
+        var buffer = new byte[81920];
         foreach (var entry in archive.Entries)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -89,7 +91,6 @@ public static class PortableUpdatePackage
             Directory.CreateDirectory(Path.GetDirectoryName(path)!);
             await using var input = entry.Open();
             await using var output = new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true);
-            var buffer = new byte[81920];
             long written = 0;
             int count;
             while ((count = await input.ReadAsync(buffer, cancellationToken).ConfigureAwait(false)) > 0)
@@ -130,6 +131,11 @@ public static class PortableUpdatePackage
         long total = 0;
         foreach (var file in manifest.Files)
         {
+            if (file is null || string.IsNullOrEmpty(file.Path))
+            {
+                throw new InvalidDataException("更新包文件清单缺少文件路径。");
+            }
+
             var full = SafePath(directory, file.Path);
             total = checked(total + file.Size);
             if (!names.Add(full) || file.Size < 0 || total > MaximumExpandedSize || file.Sha256 is null || !IsSha256(file.Sha256)

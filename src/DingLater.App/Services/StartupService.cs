@@ -23,22 +23,17 @@ public sealed class StartupService
 
     public Task<bool> SetEnabledAsync(bool enabled)
     {
-        try
+        using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
+        if (enabled)
         {
-            using var key = Registry.CurrentUser.CreateSubKey(RunKeyPath, writable: true);
-            if (enabled)
-            {
-                key.SetValue(ValueName, StartupCommand(), RegistryValueKind.String);
-                return Task.FromResult(true);
-            }
-
+            key.SetValue(ValueName, StartupCommand(), RegistryValueKind.String);
+        }
+        else
+        {
             key.DeleteValue(ValueName, throwOnMissingValue: false);
-            return Task.FromResult(false);
         }
-        catch
-        {
-            return Task.FromResult(false);
-        }
+
+        return Task.FromResult(enabled);
     }
 
     private static string StartupCommand()

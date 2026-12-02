@@ -98,6 +98,12 @@ class SecurityInstrumentedTest {
             assertTrue(repository.append(base, 7).inserted)
             assertTrue(repository.append(base.copy(visibleBody = "第二条"), 7).inserted)
             assertFalse(repository.append(base, 7).inserted)
+            val legacy = base.copy(quality = PayloadQuality.MESSAGING_STYLE, sourceIdentity = "notice|1000:6", messageAt = Instant.ofEpochMilli(1000))
+            val saved = repository.append(legacy, 7).message!!
+            repository.markHandled(saved.id)
+            assertFalse(repository.append(legacy.copy(sourceIdentity = "notice|m:1000:0"), 7).inserted)
+            assertEquals(io.github.zjay26.dinglater.model.InboxState.HANDLED, repository.get(saved.id)?.state)
+            assertTrue(repository.append(legacy.copy(sourceIdentity = "notice|m:1000:1"), 7).inserted)
         } finally {
             database.close()
             secretBox.reset()

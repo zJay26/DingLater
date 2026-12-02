@@ -1,10 +1,13 @@
 package io.github.zjay26.dinglater.security
 
 import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyPermanentlyInvalidatedException
 import android.security.keystore.KeyProperties
 import java.nio.ByteBuffer
 import java.nio.charset.StandardCharsets
 import java.security.KeyStore
+import java.security.UnrecoverableKeyException
+import javax.crypto.BadPaddingException
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -13,12 +16,23 @@ import javax.crypto.spec.GCMParameterSpec
 
 class LocalKeyUnavailableException(cause: Throwable) : IllegalStateException("本地加密密钥不可用", cause)
 
+class DamagedCiphertextException(cause: Throwable) : IllegalStateException("本条消息的密文损坏", cause)
+
+// Keystore can also be temporarily unavailable. Only irreversible failures require a reset.
+private inline fun <T> withLocalKey(block: () -> T): T = try {
+    block()
+} catch (failure: KeyPermanentlyInvalidatedException) {
+    throw LocalKeyUnavailableException(failure)
+} catch (failure: BadPaddingException) {
+    throw DamagedCiphertextException(failure)
+}
+
 class SecretBox(private val keyAlias: String = ENCRYPTION_ALIAS) {
     private val keyStore by lazy(LazyThreadSafetyMode.SYNCHRONIZED) {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     }
 
-    fun encrypt(plaintext: String): ByteArray = protect {
+    fun encrypt(plaintext: String): ByteArray = withLocalKey {
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
         cipher.init(Cipher.ENCRYPT_MODE, encryptionKey())
         val ciphertext = cipher.doFinal(plaintext.toByteArray(StandardCharsets.UTF_8))
@@ -29,18 +43,20 @@ class SecretBox(private val keyAlias: String = ENCRYPTION_ALIAS) {
             .array()
     }
 
-    fun decrypt(protectedBytes: ByteArray): String = protect {
-        require(protectedBytes.size >= 1 + IV_BYTES + 16 && protectedBytes[0] == FORMAT_VERSION) {
-            "不支持的本地密文格式"
+    fun decrypt(protectedBytes: ByteArray): String = withLocalKey {
+        if (protectedBytes.size < 1 + IV_BYTES + 16 || protectedBytes[0] != FORMAT_VERSION) {
+            throw DamagedCiphertextException(IllegalArgumentException("不支持的本地密文格式"))
         }
         val nonce = protectedBytes.copyOfRange(1, 1 + IV_BYTES)
         val ciphertext = protectedBytes.copyOfRange(1 + IV_BYTES, protectedBytes.size)
         val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, encryptionKey(), GCMParameterSpec(128, nonce))
+        val key = keyStore.getKey(keyAlias, null) as? SecretKey
+            ?: throw LocalKeyUnavailableException(UnrecoverableKeyException("找不到已保存消息的密钥"))
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, nonce))
         String(cipher.doFinal(ciphertext), StandardCharsets.UTF_8)
     }
 
-    fun reset() = protect { keyStore.deleteEntry(keyAlias) }
+    fun reset() = withLocalKey { keyStore.deleteEntry(keyAlias) }
 
     @Synchronized
     private fun encryptionKey(): SecretKey {
@@ -60,14 +76,6 @@ class SecretBox(private val keyAlias: String = ENCRYPTION_ALIAS) {
         }
     }
 
-    private inline fun <T> protect(block: () -> T): T = try {
-        block()
-    } catch (exception: LocalKeyUnavailableException) {
-        throw exception
-    } catch (exception: Exception) {
-        throw LocalKeyUnavailableException(exception)
-    }
-
     companion object {
         private const val ENCRYPTION_ALIAS = "DingLater.LocalMessageKey.v1"
         private const val IV_BYTES = 12
@@ -80,7 +88,7 @@ class FingerprintService(private val keyAlias: String = HMAC_ALIAS) {
         KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     }
 
-    fun fingerprint(vararg parts: String): String = try {
+    fun fingerprint(vararg parts: String): String = withLocalKey {
         val mac = Mac.getInstance("HmacSHA256")
         mac.init(hmacKey())
         parts.forEach { part ->
@@ -89,15 +97,9 @@ class FingerprintService(private val keyAlias: String = HMAC_ALIAS) {
             mac.update(bytes)
         }
         mac.doFinal().joinToString("") { "%02x".format(it) }
-    } catch (exception: Exception) {
-        throw LocalKeyUnavailableException(exception)
     }
 
-    fun reset() = try {
-        keyStore.deleteEntry(keyAlias)
-    } catch (exception: Exception) {
-        throw LocalKeyUnavailableException(exception)
-    }
+    fun reset() = withLocalKey { keyStore.deleteEntry(keyAlias) }
 
     @Synchronized
     private fun hmacKey(): SecretKey {

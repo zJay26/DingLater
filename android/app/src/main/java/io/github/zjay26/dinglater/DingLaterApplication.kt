@@ -14,6 +14,10 @@ import io.github.zjay26.dinglater.reminder.MaintenanceWorker
 import io.github.zjay26.dinglater.reminder.ReminderScheduler
 import io.github.zjay26.dinglater.security.FingerprintService
 import io.github.zjay26.dinglater.security.SecretBox
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import java.util.concurrent.TimeUnit
 
 class DingLaterApplication : Application() {
@@ -57,10 +61,24 @@ class DingLaterApplication : Application() {
     }
 }
 
-data class AppContainer(
+class AppContainer(
     val preferences: AppPreferences,
     val repository: MessageRepository,
     val reminders: ReminderScheduler,
     val secretBox: SecretBox,
     val fingerprints: FingerprintService
-)
+) {
+    // Capture, key reset and alarm delivery share the same database and Android services.
+    private val messageLock = Mutex()
+
+    suspend fun <T> withMessageLock(action: suspend () -> T): T = withContext(Dispatchers.IO) {
+        messageLock.withLock { action() }
+    }
+
+    suspend fun refreshReminders(retentionDays: Int? = null) = withMessageLock {
+        if (retentionDays != null) preferences.setRetentionDays(retentionDays)
+        val days = retentionDays ?: preferences.currentSettings().retentionDays
+        repository.applyRetention(days).forEach(reminders::cancel)
+        reminders.reschedule(repository.listSnoozed())
+    }
+}

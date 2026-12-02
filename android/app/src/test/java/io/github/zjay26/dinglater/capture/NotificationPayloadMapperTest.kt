@@ -75,6 +75,26 @@ class NotificationPayloadMapperTest {
         assertEquals(1, empty.emptyBodyCount)
     }
 
+    @Test
+    fun `updated notifications exclude history before the current capture window`() {
+        val old = RawMessagingMessage("旧消息", "小林", 999)
+        val current = RawMessagingMessage("新消息", "小林", 1_000)
+        val enabledAt = Instant.ofEpochMilli(1_000)
+        val mapped = mapper.map(payload(messages = listOf(old, current)), observedAt, enabledAt)
+        assertEquals(listOf("新消息"), mapped.messages.map { it.visibleBody })
+        assertTrue(mapper.map(payload(messages = listOf(old), text = old.text), observedAt, enabledAt).messages.isEmpty())
+    }
+
+    @Test
+    fun `rolling history keeps identities stable and distinguishes identical siblings`() {
+        val first = RawMessagingMessage("第一条", "小周", 1_000)
+        val repeated = RawMessagingMessage("收到", "小林", 2_000)
+        val before = mapper.map(payload(messages = listOf(first, repeated, repeated)))
+        val after = mapper.map(payload(messages = listOf(repeated, repeated)))
+        assertEquals(before.messages.drop(1).map { it.sourceIdentity }, after.messages.map { it.sourceIdentity })
+        assertEquals(2, after.messages.distinctBy { it.sourceIdentity }.size)
+    }
+
     private fun payload(
         messages: List<RawMessagingMessage> = emptyList(),
         bigText: String = "",
