@@ -73,11 +73,12 @@ public sealed partial class MainWindow : Window
 
     internal void ShowFromBackground()
     {
-        this.Show(disableEfficiencyMode: true);
+        this.Show(disableEfficiencyMode: false);
         Activate();
     }
 
-    internal void HideToTray() => this.Hide(enableEfficiencyMode: true);
+    // Idle priority can starve the tray callbacks and reminders during sign-in.
+    internal void HideToTray() => this.Hide(enableEfficiencyMode: false);
 
     internal void ForceClose()
     {
