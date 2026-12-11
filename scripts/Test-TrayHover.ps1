@@ -57,6 +57,10 @@ try {
         $exitStatus = if ($process.HasExited) { [string]$process.ExitCode } else { 'still running' }
         throw "The isolated tray flyout was not displayed (process: $exitStatus)."
     }
+    $process.Refresh()
+    if ($process.PriorityClass -eq [System.Diagnostics.ProcessPriorityClass]::Idle) {
+        throw 'Hiding to the tray lowered DingLater to idle priority.'
+    }
     if (-not $process.WaitForExit(20000)) { throw 'The isolated tray smoke test did not finish.' }
     $errorPath = Join-Path $executableDirectory 'tray-hover-smoke.error'
     if ($process.ExitCode -ne 0) {
