@@ -164,6 +164,8 @@ public sealed class ArchitectureGuardTests
 
         StringAssert.Contains(windowSource, "args.Cancel = true");
         StringAssert.Contains(windowSource, "HideRequested?.Invoke");
+        StringAssert.Contains(windowSource, "this.Hide(enableEfficiencyMode: false)");
+        StringAssert.Contains(windowSource, "this.Show(disableEfficiencyMode: false)");
         StringAssert.Contains(appSource, "_mainWindow.HideRequested += MainWindow_HideRequested");
         StringAssert.Contains(appSource, "private void MainWindow_HideRequested");
         StringAssert.Contains(appSource, "=> _mainWindow?.HideToTray();");
