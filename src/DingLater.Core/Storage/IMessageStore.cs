@@ -18,6 +18,8 @@ public interface IMessageStore : IAsyncDisposable
     Task<IReadOnlyList<StoredMessage>> ListSnoozedAsync(CancellationToken cancellationToken = default);
     Task<StoredMessage?> GetAsync(Guid id, CancellationToken cancellationToken = default);
     Task UpdateStateAsync(Guid id, InboxState state, DateTimeOffset? snoozedUntil, DateTimeOffset updatedAt, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Guid>> UpdateStateForMessagesAsync(
+        IReadOnlyList<Guid> ids, InboxState currentState, InboxState state, DateTimeOffset updatedAt, CancellationToken cancellationToken = default);
     Task<int> UpdateStateByStateAsync(InboxState currentState, InboxState state, DateTimeOffset updatedAt, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Guid>> ReleaseDueAsync(DateTimeOffset now, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Guid>> DeleteExpiredAsync(DateTimeOffset now, CancellationToken cancellationToken = default);

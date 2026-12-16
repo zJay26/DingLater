@@ -113,7 +113,7 @@ public sealed class MainViewModelTests
         await viewModel.RefreshAsync();
         viewModel.Section = InboxSection.Snoozed;
 
-        Assert.AreEqual("group", viewModel.Conversations[0].Key);
+        Assert.AreEqual("group", viewModel.Conversations[0].Title);
         Assert.AreEqual(earlier.Id, viewModel.SelectedMessage?.Id);
         Assert.AreEqual(earlier.SnoozedUntil, viewModel.SelectedConversation?.NextReminderAt);
     }
@@ -405,6 +405,10 @@ public sealed class MainViewModelTests
             Messages[index] = Messages[index] with { State = state, SnoozedUntil = snoozedUntil, UpdatedAt = updatedAt };
             return Task.CompletedTask;
         }
+
+        public Task<IReadOnlyList<Guid>> UpdateStateForMessagesAsync(
+            IReadOnlyList<Guid> ids, InboxState currentState, InboxState state, DateTimeOffset updatedAt, CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
 
         public Task<int> UpdateStateByStateAsync(InboxState currentState, InboxState state, DateTimeOffset updatedAt, CancellationToken cancellationToken = default)
         {
