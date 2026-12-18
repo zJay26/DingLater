@@ -1,4 +1,6 @@
 using System.Security.Cryptography;
+using DingLater.App.Services;
+using DingLater.App.ViewModels;
 using DingLater.Core.Capture;
 using DingLater.Core.Models;
 using DingLater.Core.Security;
@@ -211,6 +213,59 @@ public sealed class InboxServiceTests
         Assert.AreEqual(2, await service.DeleteHandledAsync());
         Assert.IsNull(await service.GetAsync(pending.Id));
         Assert.IsNull(await service.GetAsync(snoozed.Id));
+    }
+
+    [TestMethod]
+    [DataRow(InboxSection.Inbox, InboxState.Inbox, InboxState.Snoozed)]
+    [DataRow(InboxSection.Snoozed, InboxState.Snoozed, InboxState.Inbox)]
+    public async Task MarkConversationHandled_IncludesNonmatchingMessages_AndKeepsOtherScopes(
+        InboxSection section, InboxState currentState, InboxState otherState)
+    {
+        var now = DateTimeOffset.Parse("2026-08-03T10:00:00+08:00");
+        var clock = new ManualTimeProvider(now);
+        var reminders = new FakeReminders();
+        var store = new SqliteMessageStore(
+            Path.Combine(_directory, "messages.db"),
+            new MessageCrypto(RandomNumberGenerator.GetBytes(32)));
+        await using var service = new InboxService(store, reminders, [], clock);
+        await service.InitializeAsync();
+
+        var matching = await AddAsync("项目群", "搜索关键词", "account:1:1:group-a:10", currentState);
+        var nonmatching = await AddAsync("项目群", "补充消息", "account:1:2:group-a:11", currentState);
+        var otherSection = await AddAsync("项目群", "另一分类", "account:1:3:group-a:12", otherState);
+        var otherConversation = await AddAsync("项目群", "另一个会话", "account:1:4:group-b:13", currentState);
+
+        using var viewModel = new MainViewModel(service, new StartupService(), clock: clock);
+        viewModel.Section = section;
+        await viewModel.RefreshAsync();
+        viewModel.SearchText = "搜索关键词";
+        Assert.AreEqual(1, viewModel.Conversations.Count);
+        Assert.AreEqual("项目群", viewModel.SelectedConversation?.Title);
+        Assert.AreEqual(2, viewModel.SelectedConversation?.MessageCount);
+
+        Assert.AreEqual(2, await viewModel.MarkConversationHandledAsync());
+
+        Assert.AreEqual(InboxState.Handled, (await service.GetAsync(matching.Id))?.State);
+        var updated = await service.GetAsync(nonmatching.Id);
+        Assert.AreEqual(InboxState.Handled, updated?.State);
+        Assert.IsNull(updated?.SnoozedUntil);
+        Assert.AreEqual(otherState, (await service.GetAsync(otherSection.Id))?.State);
+        Assert.AreEqual(currentState, (await service.GetAsync(otherConversation.Id))?.State);
+        var preservedReminder = otherState == InboxState.Snoozed ? otherSection.Id : otherConversation.Id;
+        CollectionAssert.AreEqual(new[] { preservedReminder }, reminders.Scheduled.Keys.ToArray());
+
+        async Task<StoredMessage> AddAsync(string conversation, string body, string identity, InboxState state)
+        {
+            var result = await store.AddAsync(new CapturedMessage(
+                CaptureSourceKind.DingTalkDatabase, now, conversation, "甲", body, MessageKind.Normal, 1, "test",
+                SourceIdentity: identity, ConversationScope: ConversationScope.Group), 7);
+            if (state == InboxState.Snoozed)
+            {
+                await service.SnoozeAsync(result.Message.Id, now.AddHours(1));
+            }
+
+            return result.Message;
+        }
     }
 
     [TestMethod]

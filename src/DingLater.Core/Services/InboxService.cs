@@ -202,6 +202,47 @@ public sealed class InboxService : IAsyncDisposable
         InboxChanged?.Invoke(this, EventArgs.Empty);
     }
 
+    public async Task<int> MarkConversationHandledAsync(
+        string conversationKey,
+        InboxState currentState,
+        CancellationToken cancellationToken = default)
+    {
+        if (currentState is not InboxState.Inbox and not InboxState.Snoozed)
+        {
+            throw new ArgumentOutOfRangeException(nameof(currentState), "只能批量处理待处理或稍后提醒消息。");
+        }
+
+        IReadOnlyList<Guid> updatedIds = [];
+        try
+        {
+            using var lease = await LockStateAsync(cancellationToken).ConfigureAwait(false);
+            var messages = await _store.ListAsync(cancellationToken).ConfigureAwait(false);
+            var ids = messages.Where(message => message.State == currentState && message.ConversationKey == conversationKey)
+                .Select(message => message.Id)
+                .ToArray();
+            if (ids.Length == 0)
+            {
+                return 0;
+            }
+
+            updatedIds = await _store.UpdateStateForMessagesAsync(
+                ids, currentState, InboxState.Handled, _timeProvider.GetLocalNow(), cancellationToken).ConfigureAwait(false);
+            foreach (var id in updatedIds)
+            {
+                await _reminders.CancelAsync(id, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        finally
+        {
+            if (updatedIds.Count > 0)
+            {
+                InboxChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        return updatedIds.Count;
+    }
+
     public async Task<int> MarkAllHandledAsync(
         InboxState currentState,
         CancellationToken cancellationToken = default)

@@ -369,6 +369,29 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         }
     }
 
+    internal async Task<int> MarkConversationHandledAsync()
+    {
+        var conversation = SelectedConversation;
+        var section = Section;
+        if (conversation is null || section is not (InboxSection.Inbox or InboxSection.Snoozed))
+        {
+            return 0;
+        }
+
+        try
+        {
+            var currentState = section == InboxSection.Inbox ? InboxState.Inbox : InboxState.Snoozed;
+            var updated = await _inbox.MarkConversationHandledAsync(conversation.Key, currentState).ConfigureAwait(false);
+            await RefreshAsync().ConfigureAwait(false);
+            return updated;
+        }
+        catch (Exception exception)
+        {
+            _dispatch(() => ErrorOccurred?.Invoke(this, $"会话标记失败：{exception.Message}"));
+            return 0;
+        }
+    }
+
     public async Task<int> MarkAllHandledAsync(InboxSection? section = null)
     {
         try
@@ -613,7 +636,7 @@ public sealed class MainViewModel : ObservableObject, IDisposable
         _presentationDate = now.Date;
         _threads = _allMessages.GroupBy(message => message.State).ToDictionary(
             section => section.Key,
-            section => section.GroupBy(ConversationPresentation.GetKey, StringComparer.Ordinal)
+            section => section.GroupBy(message => message.ConversationKey, StringComparer.Ordinal)
                 .Select(group => previous.TryGetValue((section.Key, group.Key), out var thread) && thread.HasSameMessages(group)
                     ? thread
                     : new ConversationThreadViewModel(group, now))

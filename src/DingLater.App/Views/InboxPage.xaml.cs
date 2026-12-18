@@ -27,6 +27,7 @@ public sealed partial class InboxPage : Page
     private bool _twoPane;
     private bool _showingDetail;
     private bool _compactActionsLayout;
+    private bool _markingConversationHandled;
 
     public InboxPage(MainViewModel viewModel)
     {
@@ -175,6 +176,9 @@ public sealed partial class InboxPage : Page
         var group = conversation?.IsGroup == true;
         DetailAvatarText.Visibility = group ? Visibility.Collapsed : Visibility.Visible;
         DetailAvatarGlyph.Visibility = group ? Visibility.Visible : Visibility.Collapsed;
+        MarkConversationHandledButton.Visibility = BoolToVisibility(
+            conversation is not null && _viewModel.Section is (InboxSection.Inbox or InboxSection.Snoozed));
+        MarkConversationHandledButton.IsEnabled = !_markingConversationHandled && !_viewModel.IsBusy;
     }
 
     private void ConversationList_SelectionChanged(object sender, SelectionChangedEventArgs e)
@@ -384,6 +388,26 @@ public sealed partial class InboxPage : Page
 
     private async void HandledButton_Click(object sender, RoutedEventArgs e) =>
         await _viewModel.MarkHandledAsync(_viewModel.SelectedMessage);
+
+    private async void MarkConversationHandledButton_Click(object sender, RoutedEventArgs e)
+    {
+        if (_markingConversationHandled)
+        {
+            return;
+        }
+
+        _markingConversationHandled = true;
+        RefreshDetailHeader();
+        try
+        {
+            await _viewModel.MarkConversationHandledAsync();
+        }
+        finally
+        {
+            _markingConversationHandled = false;
+            RefreshDetailHeader();
+        }
+    }
 
     private async void BulkActionButton_Click(object sender, RoutedEventArgs e)
     {

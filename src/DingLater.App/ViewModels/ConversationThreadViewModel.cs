@@ -17,7 +17,7 @@ public sealed class ConversationThreadViewModel
         }
 
         var clock = now ?? DateTimeOffset.Now;
-        Key = ConversationPresentation.GetKey(_models[0]);
+        Key = _models[0].ConversationKey;
         Title = ConversationPresentation.GetTitle(_models);
         IsGroup = ConversationPresentation.IsGroup(_models);
         AvatarText = PresentationText.Initial(Title);
@@ -113,14 +113,6 @@ public sealed class ConversationThreadViewModel
 
 internal static class ConversationPresentation
 {
-    internal static string GetKey(StoredMessage message)
-    {
-        var conversation = message.Captured.Conversation.Trim();
-        return conversation.Length > 0
-            ? conversation
-            : $"sender:{message.Captured.Sender.Trim()}";
-    }
-
     internal static string GetTitle(IEnumerable<StoredMessage> messages)
     {
         var list = messages.OrderByDescending(GetMessageTime).ToList();

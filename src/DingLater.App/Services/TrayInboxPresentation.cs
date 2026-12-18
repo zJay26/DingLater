@@ -49,6 +49,6 @@ internal static class TrayInboxPresentationBuilder
         var sender = PresentationText.SingleLine(message.Captured.Sender);
         return sender.Length > 0 && !string.Equals(sender, "未知发送者", StringComparison.Ordinal)
             ? $"sender:{sender}"
-            : $"unknown:{ConversationPresentation.GetKey(message)}";
+            : $"unknown:{message.ConversationKey}";
     }
 }

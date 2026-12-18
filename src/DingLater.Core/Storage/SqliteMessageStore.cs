@@ -211,6 +211,50 @@ public sealed class SqliteMessageStore : IMessageStore
         }
     }
 
+    public async Task<IReadOnlyList<Guid>> UpdateStateForMessagesAsync(
+        IReadOnlyList<Guid> ids,
+        InboxState currentState,
+        InboxState state,
+        DateTimeOffset updatedAt,
+        CancellationToken cancellationToken = default)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var connection = await OpenAsync(cancellationToken).ConfigureAwait(false);
+            using var transaction = connection.BeginTransaction();
+            await using var command = connection.CreateCommand();
+            command.Transaction = transaction;
+            command.CommandText = """
+                UPDATE messages
+                SET state = $state, snoozed_until_utc = NULL, updated_at_utc = $updated
+                WHERE id = $id AND state = $currentState;
+                """;
+            command.Parameters.AddWithValue("$state", (int)state);
+            command.Parameters.AddWithValue("$updated", ToUnix(updatedAt));
+            command.Parameters.AddWithValue("$currentState", (int)currentState);
+            var idParameter = command.Parameters.Add("$id", SqliteType.Text);
+            command.Prepare();
+
+            var updatedIds = new List<Guid>(ids.Count);
+            foreach (var id in ids)
+            {
+                idParameter.Value = id.ToString("D");
+                if (await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1)
+                {
+                    updatedIds.Add(id);
+                }
+            }
+
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+            return updatedIds;
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     public async Task<int> UpdateStateByStateAsync(
         InboxState currentState,
         InboxState state,
