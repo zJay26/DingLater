@@ -12,6 +12,7 @@
 
 [![Windows CI](https://github.com/zJay26/DingLater/actions/workflows/windows.yml/badge.svg)](https://github.com/zJay26/DingLater/actions/workflows/windows.yml)
 [![Release](https://img.shields.io/github/v/release/zJay26/DingLater?display_name=tag)](https://github.com/zJay26/DingLater/releases/latest)
+[![累计下载量](https://img.shields.io/github/downloads/zJay26/DingLater/total?label=%E4%B8%8B%E8%BD%BD)](https://github.com/zJay26/DingLater/releases)
 [![Windows x64](https://img.shields.io/badge/Windows-x64-0078D4?logo=windows11&logoColor=white)](https://github.com/zJay26/DingLater/releases/latest)
 [![.NET 10](https://img.shields.io/badge/.NET-10.0-512BD4?logo=dotnet&logoColor=white)](https://dotnet.microsoft.com/)
 
